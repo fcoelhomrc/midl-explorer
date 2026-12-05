@@ -1,0 +1,808 @@
+import { useMemo, useState } from 'react';
+import type { EChartsCoreOption } from 'echarts/core';
+import { Check, Copy, SlidersHorizontal, X } from 'lucide-react';
+import type { Cohort, EncoderId, Manifest, MetricKey, StudyModel, TwoStageCell } from '../types';
+import { statsOf } from '../data/loader';
+import {
+  buildUnifiedPoints,
+  FUSION_LABELS,
+  FUSION_SHORT,
+  getPointMetric,
+  LONGITUDINAL_LABELS,
+  LONGITUDINAL_SHORT,
+  MTL_LABELS,
+  REGIME_LABELS,
+  type ClinicalFusionGroup,
+  type LongitudinalGroup,
+  type ModelPoint,
+  type MtlGroup,
+  type Regime,
+} from '../data/unified';
+import { fmtParams, getPalette, hexToRgba, METRIC_INFO } from '../theme';
+import { EChart } from '../components/EChart';
+
+type CompareAxis = 'longitudinal' | 'fusion' | 'mtl' | 'stage2_loss' | 'cv_vs_nact';
+type FtvFilter = 'ftv' | 'noftv' | 'both';
+type RegimeFilter = 'all' | Regime;
+
+interface CompareViewProps {
+  manifest: Manifest;
+  encoder: EncoderId;
+  setEncoder: (e: EncoderId) => void;
+  cells: TwoStageCell[];
+  studyModels: StudyModel[];
+  cohort: Cohort;
+  dark: boolean;
+}
+
+const LOSS_META: { code: string; label: string }[] = [
+  { code: 'S-PMF', label: 'Bin Softmax (PMF)' },
+  { code: 'S-DH', label: 'DeepHit' },
+  { code: 'S-MTLR', label: 'MTLR' },
+  { code: 'S-WEIB', label: 'Weibull' },
+  { code: 'S-DT', label: 'Discrete-Time Hazard' },
+  { code: 'S-RIDGE', label: 'Ridge Cox' },
+  { code: 'S-ENET', label: 'Elastic-Net Cox' },
+  { code: 'S-RANK', label: 'Pairwise Ranking' },
+  { code: 'S-GBM', label: 'Boosted Cox Trees' },
+];
+
+const LONG_ORDER: LongitudinalGroup[] = ['gated', 'sequence', 'pca', 'contrastive'];
+const FUSION_ORDER: ClinicalFusionGroup[] = ['e2e_neural', 'gated_mlp', 'concat_mlp', 'convex'];
+const MTL_ORDER: MtlGroup[] = ['surv', 'pcr_mtl'];
+const REGIME_ORDER: Regime[] = ['single_stage', 'two_stage_mlp', 'two_stage_convex'];
+
+function hashUnit(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000 - 0.5;
+}
+
+export function CompareView({
+  manifest,
+  encoder,
+  setEncoder,
+  cells,
+  studyModels,
+  cohort,
+  dark,
+}: CompareViewProps) {
+  const pal = getPalette(dark);
+  const [axis, setAxis] = useState<CompareAxis>('longitudinal');
+  const [regimeFilter, setRegimeFilter] = useState<RegimeFilter>('all');
+  const [ftvFilter, setFtvFilter] = useState<FtvFilter>('ftv');
+  const [metric, setMetric] = useState<MetricKey>('Uno');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showRunsTable, setShowRunsTable] = useState(false);
+  const [search, setSearch] = useState('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [copied, setCopied] = useState<'summary' | 'diff' | null>(null);
+
+  // Build unified model space across all 3 paper axes
+  const allPoints = useMemo(
+    () => buildUnifiedPoints(cells, studyModels, manifest, encoder, true),
+    [cells, studyModels, manifest, encoder]
+  );
+
+  // Active metric info
+  const mInfo = METRIC_INFO[metric];
+  const cohLabel = cohort === 'nact' ? 'External NACT-Pilot' : 'Internal I-SPY 1 CV';
+
+  // Filter points cleanly
+  const points = useMemo(() => {
+    return allPoints.filter((p) => {
+      if (regimeFilter !== 'all' && p.regime !== regimeFilter) return false;
+      if (ftvFilter === 'ftv' && !p.useFtv) return false;
+      if (ftvFilter === 'noftv' && p.useFtv) return false;
+      return getPointMetric(p, cohort, metric) != null;
+    });
+  }, [allPoints, regimeFilter, ftvFilter, cohort, metric]);
+
+  const regimeColor = (r: Regime): string =>
+    r === 'two_stage_convex' ? pal.teal : r === 'two_stage_mlp' ? pal.orange : pal.blue;
+
+  const togglePin = (id: string) => {
+    setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev.slice(-4), id]));
+  };
+
+  // ------------------------- Main Chart Option -------------------------
+  const chartOption: EChartsCoreOption = useMemo(() => {
+    // Axis 4: Stage-2 Convex Losses (Contrastive vs PCA-8 Control, apples-to-apples)
+    if (axis === 'stage2_loss') {
+      const cfProbes = allPoints.filter((p) => p.regime === 'two_stage_convex' && (p.longitudinal === 'contrastive' || p.longitudinal === 'pca'));
+      const rows = LOSS_META.map((lm) => {
+        const sub = cfProbes.filter((p) => p.lossCode === lm.code);
+        const ctrl = sub.find((p) => p.rawId.includes('CF-CTRL'));
+        const trained = sub.filter((p) => p.longitudinal === 'contrastive');
+        const ctrlVal = ctrl ? getPointMetric(ctrl, cohort, metric) : null;
+        const vals = trained.map((p) => getPointMetric(p, cohort, metric)).filter((v): v is number => v != null);
+        const st = statsOf(vals);
+        const bestVal = vals.length ? (mInfo.higherIsBetter ? st.max : st.min) : null;
+        return { ...lm, ctrlVal, medVal: vals.length ? st.median : null, bestVal, n: vals.length };
+      }).filter((r) => r.ctrlVal != null && r.medVal != null);
+
+      const rev = [...rows].reverse();
+      return {
+        backgroundColor: 'transparent',
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          backgroundColor: pal.surface,
+          borderColor: pal.axis,
+          textStyle: { color: pal.ink, fontSize: 12 },
+          formatter: (items: { dataIndex: number }[]) => {
+            const r = rev[items[0]?.dataIndex ?? 0];
+            if (!r) return '';
+            const dm = r.medVal! - r.ctrlVal!;
+            const db = r.bestVal! - r.ctrlVal!;
+            return [
+              `<b>${r.label}</b>`,
+              `PCA-8 Control: <b>${mInfo.fmt(r.ctrlVal)}</b>`,
+              `Contrastive Median (${r.n} branches): <b>${mInfo.fmt(r.medVal)}</b> (${dm >= 0 ? '+' : ''}${dm.toFixed(3)})`,
+              `Contrastive Best: <b>${mInfo.fmt(r.bestVal)}</b> (${db >= 0 ? '+' : ''}${db.toFixed(3)})`,
+            ].join('<br/>');
+          },
+        },
+        legend: { top: 0, left: 0, right: 64, textStyle: { color: pal.ink2, fontSize: 11.5 } },
+        grid: { left: 165, right: 32, top: 44, bottom: 48 },
+        xAxis: {
+          type: 'value',
+          name: `${cohLabel} ${mInfo.short}`,
+          nameLocation: 'middle',
+          nameGap: 30,
+          scale: true,
+          axisLabel: { color: pal.ink2 },
+          splitLine: { lineStyle: { color: pal.grid } },
+        },
+        yAxis: {
+          type: 'category',
+          data: rev.map((r) => r.label),
+          axisLabel: { color: pal.ink, fontSize: 11.5 },
+          axisLine: { lineStyle: { color: pal.axis } },
+        },
+        series: [
+          { name: 'PCA-8 Control', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.muted, borderRadius: 2 }, data: rev.map((r) => Number(r.ctrlVal!.toFixed(4))) },
+          { name: 'Contrastive Median (16 branches)', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.teal, borderRadius: 2 }, data: rev.map((r) => Number(r.medVal!.toFixed(4))) },
+          { name: 'Contrastive Best', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.orange, borderRadius: 2 }, data: rev.map((r) => Number(r.bestVal!.toFixed(4))) },
+        ],
+      };
+    }
+
+    // Axis 5: CV vs External scatter (colored cleanly by Regime)
+    if (axis === 'cv_vs_nact') {
+      const series = REGIME_ORDER.map((r) => {
+        const col = regimeColor(r);
+        const pts = points
+          .filter((p) => p.regime === r)
+          .map((p) => {
+            const x = getPointMetric(p, 'cv', metric);
+            const y = getPointMetric(p, 'nact', metric);
+            if (x == null || y == null) return null;
+            const isPinned = pinnedIds.includes(p.id);
+            return {
+              value: [x, y],
+              point: p,
+              symbolSize: isPinned ? 12 : 6.5,
+              itemStyle: isPinned ? { color: col, borderColor: pal.ink, borderWidth: 2 } : { color: hexToRgba(col, 0.7) },
+            };
+          })
+          .filter(Boolean);
+        return {
+          name: REGIME_LABELS[r],
+          type: 'scatter',
+          itemStyle: { color: col },
+          data: pts,
+        };
+      }).filter((s) => s.data.length > 0);
+
+      return {
+        backgroundColor: 'transparent',
+        tooltip: {
+          trigger: 'item',
+          backgroundColor: pal.surface,
+          borderColor: pal.axis,
+          textStyle: { color: pal.ink, fontSize: 12 },
+          formatter: (par: { data?: { point?: ModelPoint } }) => {
+            const p = par.data?.point;
+            if (!p) return '';
+            return [
+              `<b>${p.title}</b>`,
+              `${REGIME_LABELS[p.regime]} · ${p.useFtv ? 'With FTV' : 'No FTV'}`,
+              `I-SPY 1 CV ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, 'cv', metric))}</b>`,
+              `External NACT ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, 'nact', metric))}</b>`,
+              `Params: ${fmtParams(p.nParams)} · Click to pin`,
+            ].join('<br/>');
+          },
+        },
+        legend: { top: 0, left: 0, right: 64, textStyle: { color: pal.ink2, fontSize: 11.5 } },
+        grid: { left: 64, right: 24, top: 48, bottom: 52 },
+        xAxis: {
+          type: 'value',
+          name: `Internal I-SPY 1 CV (${mInfo.short})`,
+          nameLocation: 'middle',
+          nameGap: 32,
+          scale: true,
+          axisLabel: { color: pal.ink2 },
+          axisLine: { lineStyle: { color: pal.axis } },
+          splitLine: { lineStyle: { color: pal.grid } },
+        },
+        yAxis: {
+          type: 'value',
+          name: `External NACT-Pilot (${mInfo.short})`,
+          nameLocation: 'middle',
+          nameGap: 46,
+          scale: true,
+          axisLabel: { color: pal.ink2 },
+          axisLine: { onZero: false, lineStyle: { color: pal.axis } },
+          splitLine: { lineStyle: { color: pal.grid } },
+        },
+        series,
+      };
+    }
+
+    // Axes 1, 2, 3: Clean grouped strip plots (X = Paper Axis, Color = Stage-2 Regime or FTV)
+    const cats: { key: string; label: string }[] =
+      axis === 'longitudinal'
+        ? LONG_ORDER.map((k) => ({ key: k, label: LONGITUDINAL_LABELS[k] }))
+        : axis === 'fusion'
+        ? FUSION_ORDER.map((k) => ({ key: k, label: FUSION_LABELS[k] }))
+        : MTL_ORDER.map((k) => ({ key: k, label: MTL_LABELS[k] }));
+
+    const getCat = (p: ModelPoint): string =>
+      axis === 'longitudinal' ? p.longitudinal : axis === 'fusion' ? p.clinicalFusion : p.mtl;
+
+    // Color split: if user selected "Both FTV", color by With/No FTV; otherwise color by Regime
+    const splitByFtv = ftvFilter === 'both';
+    const colorGroups = splitByFtv
+      ? [
+          { key: 'ftv', label: 'With Tumour Volumes (FTV)', color: pal.orange, match: (p: ModelPoint) => p.useFtv },
+          { key: 'noftv', label: 'Without FTV (MRI + Clin only)', color: pal.muted, match: (p: ModelPoint) => !p.useFtv },
+        ]
+      : REGIME_ORDER.map((r) => ({
+          key: r,
+          label: REGIME_LABELS[r],
+          color: regimeColor(r),
+          match: (p: ModelPoint) => p.regime === r,
+        })).filter((g) => points.some(g.match));
+
+    const series: Record<string, unknown>[] = [];
+    const summaryData: [number, number, number, number][] = [];
+
+    colorGroups.forEach((cg) => {
+      const sub = points.filter(cg.match);
+      // Only offset horizontally when a category actually contains multiple color groups
+      const activePerCat = cats.map((c) => colorGroups.filter((g) => points.some((p) => getCat(p) === c.key && g.match(p))));
+      const pts = sub
+        .map((p) => {
+          const xi = cats.findIndex((c) => c.key === getCat(p));
+          const yv = getPointMetric(p, cohort, metric);
+          if (xi < 0 || yv == null) return null;
+          const present = activePerCat[xi];
+          const localIdx = present.findIndex((g) => g.key === cg.key);
+          const offset = present.length > 1 ? ((localIdx / (present.length - 1)) - 0.5) * 0.42 : 0;
+          const spread = present.length > 1 ? 0.14 : 0.28;
+          const isPinned = pinnedIds.includes(p.id);
+          return {
+            value: [xi + offset + hashUnit(p.id) * spread, yv],
+            point: p,
+            symbolSize: isPinned ? 11.5 : 6.2,
+            itemStyle: isPinned
+              ? { color: cg.color, borderColor: pal.ink, borderWidth: 2 }
+              : { color: hexToRgba(cg.color, 0.66) },
+          };
+        })
+        .filter(Boolean);
+
+      series.push({
+        name: cg.label,
+        type: 'scatter',
+        itemStyle: { color: cg.color },
+        data: pts,
+        z: 3,
+      });
+
+      // Median & IQR whisker per (cat, colorGroup)
+      cats.forEach((c, xi) => {
+        const vals = sub
+          .filter((p) => getCat(p) === c.key)
+          .map((p) => getPointMetric(p, cohort, metric))
+          .filter((v): v is number => v != null);
+        if (vals.length === 0) return;
+        const present = activePerCat[xi];
+        const localIdx = present.findIndex((g) => g.key === cg.key);
+        const offset = present.length > 1 ? ((localIdx / (present.length - 1)) - 0.5) * 0.42 : 0;
+        const st = statsOf(vals);
+        summaryData.push([xi + offset, st.q25, st.median, st.q75]);
+      });
+    });
+
+    series.push({
+      name: 'Median & IQR',
+      type: 'custom',
+      silent: true,
+      z: 5,
+      renderItem: (_: unknown, api: { value: (i: number) => number; coord: (p: [number, number]) => [number, number] }) => {
+        const x = api.value(0);
+        const q25 = api.coord([x, api.value(1)]);
+        const med = api.coord([x, api.value(2)]);
+        const q75 = api.coord([x, api.value(3)]);
+        return {
+          type: 'group',
+          children: [
+            { type: 'line', shape: { x1: q25[0], y1: q25[1], x2: q75[0], y2: q75[1] }, style: { stroke: pal.ink, lineWidth: 2.2 } },
+            { type: 'line', shape: { x1: med[0] - 10, y1: med[1], x2: med[0] + 10, y2: med[1] }, style: { stroke: pal.ink, lineWidth: 2.8 } },
+          ],
+        };
+      },
+      data: summaryData,
+    });
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: pal.surface,
+        borderColor: pal.axis,
+        textStyle: { color: pal.ink, fontSize: 12 },
+        formatter: (par: { data?: { point?: ModelPoint } }) => {
+          const p = par.data?.point;
+          if (!p) return '';
+          return [
+            `<b>${p.title}</b>`,
+            `${REGIME_LABELS[p.regime]} · ${p.useFtv ? 'With FTV' : 'No FTV'}`,
+            `${cohLabel} ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, cohort, metric))}</b>`,
+            `NACT Uno: ${METRIC_INFO.Uno.fmt(p.nact_Uno)} · CV Uno: ${METRIC_INFO.Uno.fmt(p.cv_Uno)}`,
+            `Params: ${fmtParams(p.nParams)} · Click to pin for Spec Diff`,
+          ].join('<br/>');
+        },
+      },
+      legend: {
+        top: 0,
+        left: 0,
+        right: 64,
+        data: colorGroups.map((g) => g.label),
+        textStyle: { color: pal.ink2, fontSize: 11.5 },
+      },
+      grid: { left: 64, right: 24, top: 48, bottom: 64 },
+      xAxis: {
+        type: 'value',
+        min: -0.5,
+        max: cats.length - 0.5,
+        interval: 0.5,
+        axisTick: { show: false },
+        axisLabel: {
+          color: pal.ink,
+          fontSize: 11.5,
+          formatter: (v: number) =>
+            Math.abs(v - Math.round(v)) < 1e-6 && cats[Math.round(v)] ? cats[Math.round(v)].label : '',
+        },
+        axisLine: { lineStyle: { color: pal.axis } },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        name: `${cohLabel} ${mInfo.short}`,
+        nameLocation: 'middle',
+        nameGap: 46,
+        scale: true,
+        axisLabel: { color: pal.ink2 },
+        axisLine: { onZero: false, lineStyle: { color: pal.axis } },
+        splitLine: { lineStyle: { color: pal.grid } },
+      },
+      series,
+    };
+  }, [axis, points, allPoints, ftvFilter, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
+
+  // ------------------------- Group Summary Table -------------------------
+  const groupSummary = useMemo(() => {
+    const groups = new Map<string, { label: string; regime: string; color: string; pts: ModelPoint[] }>();
+    for (const p of points) {
+      const axisName =
+        axis === 'longitudinal'
+          ? LONGITUDINAL_SHORT[p.longitudinal]
+          : axis === 'fusion'
+          ? FUSION_SHORT[p.clinicalFusion]
+          : axis === 'mtl'
+          ? MTL_LABELS[p.mtl]
+          : REGIME_LABELS[p.regime];
+      const subKey = ftvFilter === 'both' ? (p.useFtv ? 'With FTV' : 'No FTV') : REGIME_LABELS[p.regime];
+      const k = `${axisName}||${subKey}`;
+      if (!groups.has(k)) {
+        groups.set(k, {
+          label: axisName,
+          regime: subKey,
+          color: ftvFilter === 'both' ? (p.useFtv ? pal.orange : pal.muted) : regimeColor(p.regime),
+          pts: [],
+        });
+      }
+      groups.get(k)!.pts.push(p);
+    }
+
+    return Array.from(groups.values())
+      .map((g) => {
+        const nactVals = g.pts.map((p) => getPointMetric(p, 'nact', metric)).filter((v): v is number => v != null);
+        const cvVals = g.pts.map((p) => getPointMetric(p, 'cv', metric)).filter((v): v is number => v != null);
+        const stN = statsOf(nactVals);
+        const stC = statsOf(cvVals);
+        const bestN = mInfo.higherIsBetter ? stN.max : stN.min;
+        const cvWinner = [...g.pts]
+          .filter((p) => p.cv_Uno != null)
+          .sort((a, b) => (b.cv_Uno ?? -1) - (a.cv_Uno ?? -1))[0];
+        return {
+          ...g,
+          n: g.pts.length,
+          nactMed: stN.median,
+          nactQ25: stN.q25,
+          nactQ75: stN.q75,
+          nactBest: bestN,
+          cvMed: stC.median,
+          cvSelNact: cvWinner ? getPointMetric(cvWinner, 'nact', metric) : null,
+        };
+      })
+      .sort((a, b) => (mInfo.higherIsBetter ? b.nactMed - a.nactMed : a.nactMed - b.nactMed));
+  }, [points, axis, ftvFilter, metric, mInfo.higherIsBetter, pal]);
+
+  const pinnedPoints = useMemo(() => {
+    const byId = new Map(allPoints.map((p) => [p.id, p]));
+    return pinnedIds.map((id) => byId.get(id)).filter((p): p is ModelPoint => Boolean(p));
+  }, [allPoints, pinnedIds]);
+
+  const copySummaryMd = () => {
+    const hdr = ['Group', 'Regime / FTV', 'N', `NACT ${mInfo.short} Median [IQR]`, `NACT Best`, `CV-Selected NACT`, `CV ${mInfo.short} Median`];
+    const rows = groupSummary.map((r) => [
+      r.label,
+      r.regime,
+      String(r.n),
+      `${mInfo.fmt(r.nactMed)} [${mInfo.fmt(r.nactQ25)}–${mInfo.fmt(r.nactQ75)}]`,
+      mInfo.fmt(r.nactBest),
+      mInfo.fmt(r.cvSelNact),
+      mInfo.fmt(r.cvMed),
+    ]);
+    const md = [`| ${hdr.join(' | ')} |`, `| ${hdr.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n');
+    navigator.clipboard?.writeText(md);
+    setCopied('summary');
+    setTimeout(() => setCopied(null), 1600);
+  };
+
+  const copyDiffMd = () => {
+    const hdr = ['Model', 'Longitudinal MRI', 'Clinical Fusion / S2', 'MTL', 'FTV', 'Params', 'NACT Uno', 'CV Uno', 'NACT IBS', 'CV pCR'];
+    const rows = pinnedPoints.map((p) => [
+      p.title,
+      LONGITUDINAL_SHORT[p.longitudinal],
+      FUSION_SHORT[p.clinicalFusion],
+      MTL_LABELS[p.mtl],
+      p.useFtv ? 'Yes' : 'No',
+      fmtParams(p.nParams),
+      METRIC_INFO.Uno.fmt(p.nact_Uno),
+      METRIC_INFO.Uno.fmt(p.cv_Uno),
+      METRIC_INFO.IBS.fmt(p.nact_IBS),
+      METRIC_INFO.pcr_AUC.fmt(p.cv_pcr_AUC),
+    ]);
+    const md = [`| ${hdr.join(' | ')} |`, `| ${hdr.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n');
+    navigator.clipboard?.writeText(md);
+    setCopied('diff');
+    setTimeout(() => setCopied(null), 1600);
+  };
+
+  const sortedRuns = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return points
+      .filter((p) => !q || p.title.toLowerCase().includes(q) || p.rawId.toLowerCase().includes(q) || p.stage2Label.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const va = getPointMetric(a, cohort, metric) ?? (mInfo.higherIsBetter ? -999 : 999);
+        const vb = getPointMetric(b, cohort, metric) ?? (mInfo.higherIsBetter ? -999 : 999);
+        return mInfo.higherIsBetter ? vb - va : va - vb;
+      });
+  }, [points, search, cohort, metric, mInfo.higherIsBetter]);
+
+  const encName = manifest.encoders.specs[encoder]?.name ?? encoder;
+
+  return (
+    <div>
+      {/* Main Unified 3-Axis Chart Panel */}
+      <div className="panel">
+        <div className="toolbar">
+          <div className="seg" role="tablist" aria-label="Comparison axis">
+            <button type="button" className={axis === 'longitudinal' ? 'active' : ''} onClick={() => setAxis('longitudinal')}>
+              1 · Longitudinal MRI
+            </button>
+            <button type="button" className={axis === 'fusion' ? 'active' : ''} onClick={() => setAxis('fusion')}>
+              2 · Clinical Fusion
+            </button>
+            <button type="button" className={axis === 'mtl' ? 'active' : ''} onClick={() => setAxis('mtl')}>
+              3 · pCR MTL
+            </button>
+            <button type="button" className={axis === 'stage2_loss' ? 'active' : ''} onClick={() => setAxis('stage2_loss')}>
+              Stage-2 Convex Losses
+            </button>
+            <button type="button" className={axis === 'cv_vs_nact' ? 'active' : ''} onClick={() => setAxis('cv_vs_nact')}>
+              CV vs External
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginLeft: 'auto', flexWrap: 'wrap' }}>
+            <select aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as MetricKey)}>
+              <option value="Uno">Uno's C (5y)</option>
+              <option value="C">Harrell's C</option>
+              <option value="IBS">IBS (lower = better)</option>
+              <option value="pcr_AUC">CV pCR AUC</option>
+            </select>
+
+            <button
+              type="button"
+              className={`btn ${filtersOpen ? 'active' : ''}`}
+              onClick={() => setFiltersOpen(!filtersOpen)}
+            >
+              <SlidersHorizontal size={13} />
+              <span>Filters</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible clean filter drawer (hidden by default to keep UI calm!) */}
+        {filtersOpen && (
+          <div className="drawer">
+            <div className="filter-grid">
+              <div>
+                <div className="field-lbl">Pipeline Regime</div>
+                <div className="chip-row">
+                  {([
+                    ['all', 'All Regimes'],
+                    ['two_stage_convex', 'Two-Stage Convex (#200/#211)'],
+                    ['two_stage_mlp', 'Two-Stage MLP (504 grid)'],
+                    ['single_stage', 'Single-Stage Neural'],
+                  ] as const).map(([k, lbl]) => (
+                    <button key={k} type="button" className={`chip ${regimeFilter === k ? 'on' : ''}`} onClick={() => setRegimeFilter(k)}>
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="field-lbl">Tumour Volumes (FTV)</div>
+                <div className="chip-row">
+                  {([
+                    ['ftv', 'With FTV (apples-to-apples)'],
+                    ['noftv', 'No FTV (MRI + Clin only)'],
+                    ['both', 'Both (split by FTV)'],
+                  ] as const).map(([k, lbl]) => (
+                    <button key={k} type="button" className={`chip ${ftvFilter === k ? 'on' : ''}`} onClick={() => setFtvFilter(k)}>
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="field-lbl">Two-Stage MLP Backbone</div>
+                <div className="chip-row">
+                  {manifest.encoders.order.map((enc) => (
+                    <button key={enc} type="button" className={`chip ${encoder === enc ? 'on' : ''}`} onClick={() => setEncoder(enc)}>
+                      {manifest.encoders.specs[enc].name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="stat-strip">
+          <span>Showing <strong>{points.length}</strong> models</span>
+          <span>FTV: <strong>{ftvFilter === 'ftv' ? 'Included' : ftvFilter === 'noftv' ? 'Excluded' : 'Both'}</strong></span>
+          <span>MLP Backbone: <strong>{encName}</strong></span>
+          <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>
+            Black bars = median & IQR · Click any dot to pin for side-by-side Spec Diff
+          </span>
+        </div>
+
+        <EChart
+          option={chartOption}
+          height={430}
+          dark={dark}
+          onPointClick={(par: unknown) => {
+            const p = (par as { data?: { point?: ModelPoint } })?.data?.point;
+            if (p) togglePin(p.id);
+          }}
+          exportName={`midl-compare-${axis}-${cohort}-${metric}`}
+        />
+      </div>
+
+      {/* Pinned Apples-to-Apples Spec Diff (only appears when models are pinned!) */}
+      {pinnedPoints.length > 0 && (
+        <div className="panel">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Pinned Spec Diff ({pinnedPoints.length})</h2>
+              <p className="panel-sub">
+                <span className="badge same">Matched</span>{' '}
+                <span className="badge diff">Differs</span>
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.45rem' }}>
+              <button type="button" className="btn" onClick={copyDiffMd}>
+                {copied === 'diff' ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copied === 'diff' ? 'Copied' : 'Copy Markdown'}</span>
+              </button>
+              <button type="button" className="btn" onClick={() => setPinnedIds([])}>
+                <X size={13} /> Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th style={{ width: 165 }}>Axis / Metric</th>
+                  {pinnedPoints.map((p) => (
+                    <th key={p.id}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                        <span>{p.title}</span>
+                        <button type="button" className="btn" style={{ padding: '0 4px', border: 'none' }} onClick={() => togglePin(p.id)}>
+                          ×
+                        </button>
+                      </div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {([
+                  ['1 · Longitudinal MRI', (p: ModelPoint) => LONGITUDINAL_SHORT[p.longitudinal]],
+                  ['2 · Clinical Fusion / S2', (p: ModelPoint) => FUSION_SHORT[p.clinicalFusion]],
+                  ['3 · pCR MTL', (p: ModelPoint) => MTL_LABELS[p.mtl]],
+                  ['Tumour Volumes (FTV)', (p: ModelPoint) => (p.useFtv ? 'Included' : 'Excluded')],
+                  ['Backbone Encoder', (p: ModelPoint) => p.encoderName],
+                  ['Stage-1 / Stage-2 Spec', (p: ModelPoint) => `${p.stage1Label} → ${p.stage2Label}`],
+                ] as [string, (p: ModelPoint) => string][]).map(([lbl, getter]) => {
+                  const vals = pinnedPoints.map(getter);
+                  const allSame = pinnedPoints.length > 1 && new Set(vals).size === 1;
+                  return (
+                    <tr key={lbl}>
+                      <td style={{ fontWeight: 600, color: 'var(--ink2)' }}>{lbl}</td>
+                      {vals.map((v, i) => (
+                        <td key={pinnedPoints[i].id}>
+                          {pinnedPoints.length > 1 ? <span className={`badge ${allSame ? 'same' : 'diff'}`}>{v}</span> : v}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+                <tr>
+                  <td style={{ fontWeight: 600, color: 'var(--ink2)' }}>Params</td>
+                  {pinnedPoints.map((p) => <td key={p.id}>{fmtParams(p.nParams)}</td>)}
+                </tr>
+                <tr>
+                  <td style={{ fontWeight: 600, color: 'var(--ink2)' }}>NACT Uno / Harrell / IBS</td>
+                  {pinnedPoints.map((p) => (
+                    <td key={p.id}>
+                      <strong>{METRIC_INFO.Uno.fmt(p.nact_Uno)}</strong> / {METRIC_INFO.C.fmt(p.nact_C)} / {METRIC_INFO.IBS.fmt(p.nact_IBS)}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td style={{ fontWeight: 600, color: 'var(--ink2)' }}>I-SPY 1 CV Uno / pCR AUC</td>
+                  {pinnedPoints.map((p) => (
+                    <td key={p.id}>
+                      <strong>{METRIC_INFO.Uno.fmt(p.cv_Uno)}</strong> / {METRIC_INFO.pcr_AUC.fmt(p.cv_pcr_AUC)}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Group Summary Table */}
+      <div className="panel">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Group Summary</h2>
+            <p className="panel-sub">Medians, IQRs, and leak-free CV-selected transfer per group so you never rely on cherry-picked peaks.</p>
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem' }}>
+            <button type="button" className="btn" onClick={copySummaryMd}>
+              {copied === 'summary' ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copied === 'summary' ? 'Copied' : 'Copy Markdown'}</span>
+            </button>
+            <button type="button" className={`btn ${showRunsTable ? 'active' : ''}`} onClick={() => setShowRunsTable(!showRunsTable)}>
+              {showRunsTable ? 'Hide Individual Runs' : `Browse ${points.length} Runs`}
+            </button>
+          </div>
+        </div>
+
+        <div className="table-wrap">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th>Stage-2 Regime / FTV</th>
+                <th>Runs</th>
+                <th>NACT {mInfo.short} Median [IQR]</th>
+                <th>NACT Best</th>
+                <th>CV-Selected NACT</th>
+                <th>I-SPY 1 CV Median</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groupSummary.map((r) => (
+                <tr key={`${r.label}-${r.regime}`}>
+                  <td style={{ fontWeight: 600 }}>{r.label}</td>
+                  <td>
+                    <span className="dot" style={{ background: r.color }} />
+                    {r.regime}
+                  </td>
+                  <td>{r.n}</td>
+                  <td>
+                    <strong>{mInfo.fmt(r.nactMed)}</strong>{' '}
+                    <span style={{ color: 'var(--muted)' }}>[{mInfo.fmt(r.nactQ25)}–{mInfo.fmt(r.nactQ75)}]</span>
+                  </td>
+                  <td>{mInfo.fmt(r.nactBest)}</td>
+                  <td>{mInfo.fmt(r.cvSelNact)}</td>
+                  <td>{mInfo.fmt(r.cvMed)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {showRunsTable && (
+          <div style={{ marginTop: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <span className="panel-sub">Click any row to pin it to Spec Diff.</span>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by branch, loss, fusion, MTL…"
+                style={{ width: 250 }}
+              />
+            </div>
+            <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+              <table className="tbl">
+                <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
+                  <tr>
+                    <th>Model</th>
+                    <th>Longitudinal</th>
+                    <th>Fusion / Stage 2</th>
+                    <th>MTL</th>
+                    <th>Params</th>
+                    <th>NACT {mInfo.short}</th>
+                    <th>CV {mInfo.short}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedRuns.slice(0, 100).map((p) => (
+                    <tr
+                      key={p.id}
+                      className={pinnedIds.includes(p.id) ? 'pinned' : ''}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => togglePin(p.id)}
+                    >
+                      <td>
+                        <strong>{p.title}</strong>
+                        <div className="mono" style={{ color: 'var(--muted)', fontSize: '0.7rem' }}>{p.rawId}</div>
+                      </td>
+                      <td>{LONGITUDINAL_SHORT[p.longitudinal]}</td>
+                      <td>{p.stage2Label}</td>
+                      <td>{MTL_LABELS[p.mtl]}</td>
+                      <td>{fmtParams(p.nParams)}</td>
+                      <td><strong>{mInfo.fmt(getPointMetric(p, 'nact', metric))}</strong></td>
+                      <td>{mInfo.fmt(getPointMetric(p, 'cv', metric))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
