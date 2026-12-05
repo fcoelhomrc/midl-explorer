@@ -1,6 +1,8 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "default_encoder": "meddinov3",
   "two_stage_cells": 504,
+  "total_encoder_cells": 2520,
   "study_models_10k": 531,
   "study_models_1k": 210,
   "repro": {
@@ -63,6 +65,242 @@
       "label": "Kaplan-Meier (no covariates)"
     }
   ],
+  "encoders": {
+    "order": [
+      "omnirad",
+      "mricore",
+      "curia2",
+      "meddinov3",
+      "dinov3"
+    ],
+    "specs": {
+      "omnirad": {
+        "name": "OmniRad-Base",
+        "short": "OmniRad-Base (RadImageNet)",
+        "domain": "RadImageNet (1.35M MRI/CT/US)",
+        "arch": "ViT-B/14 (86M, 224 px, 3ch)",
+        "ref": "Zedda et al., arXiv:2602.04547",
+        "audit": "Clean (Mount Sinai clinical archive)",
+        "color": "#1b7837",
+        "dash": "solid",
+        "medical": true,
+        "spotlight": {
+          "top_cv": {
+            "cell": "S1-PCA__first_ftv__gated__EQ",
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": 0.6526,
+            "nact_Uno": 0.6387,
+            "n_params": 289
+          },
+          "lead": {
+            "cell": "S1-H-MR__first_ftv__concat__DWA",
+            "label": "OmniRad-Base Lead",
+            "km_key": "top_sep",
+            "cv_Uno": 0.6334,
+            "nact_Uno": 0.7027,
+            "n_params": 5665
+          },
+          "peak": {
+            "cell": "S1-H-MR__first_ftv__concat__DWA",
+            "label": "OmniRad-Base Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": 0.6334,
+            "nact_Uno": 0.7027,
+            "n_params": 5665
+          },
+          "no_ftv": {
+            "cell": "S1-H-RNC__dir__gated__EQ",
+            "label": "OmniRad-Base Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": 0.5496,
+            "nact_Uno": 0.6728,
+            "n_params": 86145
+          }
+        }
+      },
+      "mricore": {
+        "name": "MRI-CORE",
+        "short": "MRI-CORE (Duke MRI)",
+        "domain": "Duke-110K (6.1M MRI incl. breast)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Dong et al., arXiv:2506.12186",
+        "audit": "Clean for I-SPY 1 & NACT-Pilot (Duke-only)",
+        "color": "#2166ac",
+        "dash": "solid",
+        "medical": true,
+        "spotlight": {
+          "top_cv": {
+            "cell": "S1-L-RNC__speed_ftv__gated__EQ",
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": 0.6678,
+            "nact_Uno": 0.6339,
+            "n_params": 33921
+          },
+          "lead": {
+            "cell": "S1-H-MR__first_ftv__concat__DWA",
+            "label": "MRI-CORE Lead",
+            "km_key": "top_sep",
+            "cv_Uno": 0.6439,
+            "nact_Uno": 0.6937,
+            "n_params": 5665
+          },
+          "peak": {
+            "cell": "S1-H-MR__first_ftv__concat__DWA",
+            "label": "MRI-CORE Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": 0.6439,
+            "nact_Uno": 0.6937,
+            "n_params": 5665
+          },
+          "no_ftv": {
+            "cell": "S1-H-MR__first__gated__UW",
+            "label": "MRI-CORE Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": 0.5986,
+            "nact_Uno": 0.6656,
+            "n_params": 5641
+          }
+        }
+      },
+      "curia2": {
+        "name": "Curia-2",
+        "short": "Curia-2 (Paris CT+MRI)",
+        "domain": "Private Paris PACS (>200M CT+MRI)",
+        "arch": "ViT-B/16 (86M, 512 px, 3\u00d71ch avg)",
+        "ref": "Raidium, arXiv:2604.01987",
+        "audit": "Clean (private French hospital PACS)",
+        "color": "#762a83",
+        "dash": "solid",
+        "medical": true,
+        "spotlight": {
+          "top_cv": {
+            "cell": "S1-H-MR__speed_ftv__gated__DWA",
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": 0.6521,
+            "nact_Uno": 0.6672,
+            "n_params": 85249
+          },
+          "lead": {
+            "cell": "S1-PCA__first_ftv__concat__W73",
+            "label": "Curia-2 Lead",
+            "km_key": "top_sep",
+            "cv_Uno": 0.6258,
+            "nact_Uno": 0.7011,
+            "n_params": 40513
+          },
+          "peak": {
+            "cell": "S1-PCA__first_ftv__concat__W73",
+            "label": "Curia-2 Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": 0.6258,
+            "nact_Uno": 0.7011,
+            "n_params": 40513
+          },
+          "no_ftv": {
+            "cell": "S1-H-MR__dir__gated__DWA",
+            "label": "Curia-2 Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": 0.5609,
+            "nact_Uno": 0.6548,
+            "n_params": 4993
+          }
+        }
+      },
+      "meddinov3": {
+        "name": "MedDINOv3",
+        "short": "MedDINOv3 (CT-3M)",
+        "domain": "CT-3M (3.87M CT slices)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Li et al., arXiv:2509.02379",
+        "audit": "Clean (CT-only pretraining)",
+        "color": "#d95f02",
+        "dash": "solid",
+        "medical": true,
+        "spotlight": {
+          "top_cv": {
+            "cell": "S1-P-MR__first_ftv__gated__W73",
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": 0.6687,
+            "nact_Uno": 0.6444,
+            "n_params": 841
+          },
+          "lead": {
+            "cell": "S1-H-MR__first_ftv__concat__W37",
+            "label": "MedDINOv3 Lead",
+            "km_key": "top_sep",
+            "cv_Uno": 0.6395,
+            "nact_Uno": 0.6933,
+            "n_params": 2561
+          },
+          "peak": {
+            "cell": "S1-L-RNC__speed_ftv__concat__DWA",
+            "label": "MedDINOv3 Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": 0.6436,
+            "nact_Uno": 0.7054,
+            "n_params": 54561
+          },
+          "no_ftv": {
+            "cell": "S1-P-MR__dir__gated__W73",
+            "label": "MedDINOv3 Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": 0.5684,
+            "nact_Uno": 0.6521,
+            "n_params": 13105
+          }
+        }
+      },
+      "dinov3": {
+        "name": "DINOv3",
+        "short": "DINOv3 (Natural Images)",
+        "domain": "LVD-1689M (1.69B natural images)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Meta AI, arXiv:2508.10104",
+        "audit": "Clean (non-medical natural images)",
+        "color": "#6e7178",
+        "dash": "dashed",
+        "medical": false,
+        "spotlight": {
+          "top_cv": {
+            "cell": "S1-P-MR__speed_ftv__gated__EQ",
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": 0.6688,
+            "nact_Uno": 0.6402,
+            "n_params": 33921
+          },
+          "lead": {
+            "cell": "S1-L-MR__speed_ftv__concat__W37",
+            "label": "DINOv3 Lead",
+            "km_key": "top_sep",
+            "cv_Uno": 0.6371,
+            "nact_Uno": 0.6917,
+            "n_params": 5617
+          },
+          "peak": {
+            "cell": "S1-L-MR__speed_ftv__concat__W37",
+            "label": "DINOv3 Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": 0.6371,
+            "nact_Uno": 0.6917,
+            "n_params": 5617
+          },
+          "no_ftv": {
+            "cell": "S1-H-MR__dir__gated__W73",
+            "label": "DINOv3 Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": 0.5541,
+            "nact_Uno": 0.662,
+            "n_params": 2377
+          }
+        }
+      }
+    }
+  },
   "spotlight": {
     "top_cv": {
       "cell": "S1-P-MR__first_ftv__gated__W73",
@@ -74,7 +312,7 @@
     },
     "lead": {
       "cell": "S1-H-MR__first_ftv__concat__W37",
-      "label": "Two-Stage Contrastive + pCR (Lead)",
+      "label": "MedDINOv3 Lead",
       "km_key": "top_sep",
       "cv_Uno": 0.6395,
       "nact_Uno": 0.6933,
@@ -82,16 +320,19 @@
     },
     "peak": {
       "cell": "S1-L-RNC__speed_ftv__concat__DWA",
-      "label": "Two-Stage Dynamic MTL (Peak External)",
+      "label": "MedDINOv3 Peak External",
       "km_key": "top_mtl",
       "cv_Uno": 0.6436,
       "nact_Uno": 0.7054,
       "n_params": 54561
     },
     "no_ftv": {
-      "cell": "S1-H-MR__dir__concat__EQ",
-      "label": "Two-Stage Without Tumour Volume",
-      "km_key": "best_no_ftv"
+      "cell": "S1-P-MR__dir__gated__W73",
+      "label": "MedDINOv3 Best No-FTV",
+      "km_key": "best_no_ftv",
+      "cv_Uno": 0.5684,
+      "nact_Uno": 0.6521,
+      "n_params": 13105
     }
   },
   "axes": {

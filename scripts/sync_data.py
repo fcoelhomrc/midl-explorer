@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Export compact, partitioned static data slices from midl-paper/docs/mtl into public/data/.
 
+Exports:
+  - public/data/manifest.json                 (boot metadata + 5-encoder registry + references)
+  - public/data/encoders/summary.json         (compact 5-encoder cross-backbone comparison bundle)
+  - public/data/two_stage/<enc>/...           (per-encoder lazy slices for omnirad, mricore, curia2, meddinov3, dinov3)
+  - public/data/study/models.csv              (earlier single-stage neural + linear/convex probe runs)
+
 Usage:
     python3 scripts/sync_data.py /home/felipe/dev/midl-hub/docs/mtl
 """
@@ -9,10 +15,72 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+
+ENCODER_ORDER = ["omnirad", "mricore", "curia2", "meddinov3", "dinov3"]
+
+ENCODER_SPECS = {
+    "omnirad": {
+        "name": "OmniRad-Base",
+        "short": "OmniRad-Base (RadImageNet)",
+        "domain": "RadImageNet (1.35M MRI/CT/US)",
+        "arch": "ViT-B/14 (86M, 224 px, 3ch)",
+        "ref": "Zedda et al., arXiv:2602.04547",
+        "audit": "Clean (Mount Sinai clinical archive)",
+        "color": "#1b7837",
+        "dash": "solid",
+        "medical": True,
+    },
+    "mricore": {
+        "name": "MRI-CORE",
+        "short": "MRI-CORE (Duke MRI)",
+        "domain": "Duke-110K (6.1M MRI incl. breast)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Dong et al., arXiv:2506.12186",
+        "audit": "Clean for I-SPY 1 & NACT-Pilot (Duke-only)",
+        "color": "#2166ac",
+        "dash": "solid",
+        "medical": True,
+    },
+    "curia2": {
+        "name": "Curia-2",
+        "short": "Curia-2 (Paris CT+MRI)",
+        "domain": "Private Paris PACS (>200M CT+MRI)",
+        "arch": "ViT-B/16 (86M, 512 px, 3×1ch avg)",
+        "ref": "Raidium, arXiv:2604.01987",
+        "audit": "Clean (private French hospital PACS)",
+        "color": "#762a83",
+        "dash": "solid",
+        "medical": True,
+    },
+    "meddinov3": {
+        "name": "MedDINOv3",
+        "short": "MedDINOv3 (CT-3M)",
+        "domain": "CT-3M (3.87M CT slices)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Li et al., arXiv:2509.02379",
+        "audit": "Clean (CT-only pretraining)",
+        "color": "#d95f02",
+        "dash": "solid",
+        "medical": True,
+    },
+    "dinov3": {
+        "name": "DINOv3",
+        "short": "DINOv3 (Natural Images)",
+        "domain": "LVD-1689M (1.69B natural images)",
+        "arch": "ViT-B/16 (86M, 224 px, 3ch)",
+        "ref": "Meta AI, arXiv:2508.10104",
+        "audit": "Clean (non-medical natural images)",
+        "color": "#6e7178",
+        "dash": "dashed",
+        "medical": False,
+    },
+}
 
 BRANCH_META = {
     "S1-H-MR":  {"name": "Separate Time Head + Order Ranking",        "short": "Sep Head + Order",    "geom": "Separate head",  "loss": "Order ranking",    "trained": True},
@@ -52,6 +120,21 @@ SCALE_META = {
     "huge":   {"name": "Huge (10k–100k)",    "short": "Huge",   "order": 4},
 }
 
+AUC_COLS = ["AUC_1y", "AUC_2y", "AUC_3y", "AUC_4y", "AUC_5y"]
+
+KEEP_CELL_COLS = [
+    "cell", "branch", "feature", "aligned", "use_ftv", "fusion", "mtl",
+    "n_params", "scale", "phase1_best_scale", "search_score",
+    "nact_Uno", "nact_Uno_sd", "cv_Uno", "cv_Uno_sd",
+    "nact_C", "nact_C_sd", "cv_C", "cv_C_sd",
+    "nact_iAUC", "cv_iAUC",
+    "nact_IBS", "nact_IBS_sd", "cv_IBS", "cv_IBS_sd",
+    "cv_pcr_AUC", "cv_pcr_AUC_sd",
+    "train_C", "val_C", "overfit_gap_cv", "overfit_gap_nact",
+    "gate_mod", "median_best_epoch", "d", "clin_layers", "head_layers",
+    "lr", "wd", "ridge_lambda", "loss_norm",
+]
+
 
 def r4(v):
     if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
@@ -71,8 +154,22 @@ def clean_json(obj):
     return obj
 
 
+def dist_stats(series: pd.Series) -> dict:
+    s = series.dropna().to_numpy(dtype=float)
+    if len(s) == 0:
+        return {"n": 0, "mean": None, "median": None, "q25": None, "q75": None, "max": None, "min": None}
+    return {
+        "n": int(len(s)),
+        "mean": r4(float(np.mean(s))),
+        "median": r4(float(np.median(s))),
+        "q25": r4(float(np.percentile(s, 25))),
+        "q75": r4(float(np.percentile(s, 75))),
+        "max": r4(float(np.max(s))),
+        "min": r4(float(np.min(s))),
+    }
+
+
 def classify_study_model(family: str, model: str) -> dict:
-    """Map raw results/table.csv (family, model) into clean branch family, readout type, and label."""
     if family == "reference":
         return {"branch_family": "Reference", "readout": "Baseline", "head": "KM", "label": "Kaplan-Meier (no covariates)"}
     if family in ("grid", "g10k", "d10k"):
@@ -111,49 +208,243 @@ def classify_study_model(family: str, model: str) -> dict:
     return {"branch_family": family, "readout": "Other", "head": "Other", "label": model}
 
 
-def export_all(src_root: Path, out_root: Path) -> None:
-    ts_src = src_root / "two_stage"
-    out_ts = out_root / "two_stage"
-    out_emb = out_ts / "embeddings"
-    out_study = out_root / "study"
-    for d in (out_ts, out_emb, out_study):
-        d.mkdir(parents=True, exist_ok=True)
+def export_encoder_bundle(
+    enc: str,
+    enc_src: Path,
+    enc_out: Path,
+    ref_auc_rows: list[dict],
+) -> tuple[dict, dict]:
+    """Export one encoder's partitioned slices and return (spotlight_meta, cross_encoder_summary)."""
+    out_emb = enc_out / "embeddings"
+    out_emb.mkdir(parents=True, exist_ok=True)
 
-    # 1. Two-stage cells + iAUC merged from table.csv
-    cs = pd.read_csv(ts_src / "cell_summary.csv")
-    ts_tbl = pd.read_csv(ts_src / "table.csv")
+    cs = pd.read_csv(enc_src / "cell_summary.csv")
+    ts_tbl = pd.read_csv(enc_src / "table.csv")
 
-    # Compute iAUC (mean of AUC_1y..5y) per cell & cohort
     auc_rows = ts_tbl[ts_tbl["metric"].str.startswith("AUC_")].copy()
     auc_rows["cell"] = auc_rows["model"].str.removeprefix("ts2:")
     iauc = auc_rows.groupby(["cell", "cohort"])["mean"].mean().unstack("cohort")
     cs["nact_iAUC"] = cs["cell"].map(iauc["nact"])
     cs["cv_iAUC"] = cs["cell"].map(iauc["ispy1_cv"])
 
-    keep_cols = [
-        "cell", "branch", "feature", "aligned", "use_ftv", "fusion", "mtl",
-        "n_params", "scale", "phase1_best_scale", "search_score",
-        "nact_Uno", "nact_Uno_sd", "cv_Uno", "cv_Uno_sd",
-        "nact_C", "nact_C_sd", "cv_C", "cv_C_sd",
-        "nact_iAUC", "cv_iAUC",
-        "nact_IBS", "nact_IBS_sd", "cv_IBS", "cv_IBS_sd",
-        "cv_pcr_AUC", "cv_pcr_AUC_sd",
-        "train_C", "val_C", "overfit_gap_cv", "overfit_gap_nact",
-        "gate_mod", "median_best_epoch", "d", "clin_layers", "head_layers",
-        "lr", "wd", "ridge_lambda", "loss_norm",
-    ]
-    cs_out = cs[keep_cols].copy()
+    cs_out = cs[KEEP_CELL_COLS].copy()
     for col in cs_out.select_dtypes(include="float").columns:
         cs_out[col] = cs_out[col].round(4)
-    cs_out.to_csv(out_ts / "cells.csv", index=False)
+    cs_out.to_csv(enc_out / "cells.csv", index=False)
 
-    # 2. Time-dependent AUC (1-5y) wide table per cell + key references
     auc_piv = auc_rows.pivot_table(index=["cell", "cohort"], columns="metric", values="mean").reset_index()
-    auc_cols = ["AUC_1y", "AUC_2y", "AUC_3y", "AUC_4y", "AUC_5y"]
-    for c in auc_cols:
+    for c in AUC_COLS:
         auc_piv[c] = auc_piv[c].round(4)
+    if ref_auc_rows:
+        auc_piv = pd.concat([auc_piv, pd.DataFrame(ref_auc_rows)], ignore_index=True)
+    auc_piv[["cell", "cohort", *AUC_COLS]].to_csv(enc_out / "time_auc.csv", index=False)
 
-    # Add reference anchors from results/table.csv
+    st = pd.read_csv(enc_src / "scale_trace.csv")
+    for col in st.select_dtypes(include="float").columns:
+        st[col] = st[col].round(4)
+    st.to_csv(enc_out / "scale_trace.csv", index=False)
+
+    s1 = pd.read_csv(enc_src / "stage1_summary.csv")
+    for col in s1.select_dtypes(include="float").columns:
+        s1[col] = s1[col].round(5)
+    s1.to_csv(enc_out / "stage1_summary.csv", index=False)
+
+    fi = pd.read_csv(enc_src / "feature_importance.csv")
+    for col in fi.select_dtypes(include="float").columns:
+        fi[col] = fi[col].round(4)
+    fi.to_csv(enc_out / "feature_importance.csv", index=False)
+
+    km_dca = json.loads((enc_src / "km_dca.json").read_text())
+    (enc_out / "km_dca.json").write_text(json.dumps(clean_json(km_dca), separators=(",", ":")))
+
+    emb = json.loads((enc_src / "embedding_analysis.json").read_text())
+    emb_summary = {"branches": {}}
+    for b_key, b_val in emb["branches"].items():
+        (out_emb / f"{b_key}.json").write_text(json.dumps(clean_json(b_val), separators=(",", ":")))
+        emb_summary["branches"][b_key] = {
+            "label": b_val["label"],
+            "cohorts": {
+                ck: {
+                    "n": cv["n"],
+                    "subtype_clustering": cv["subtype_clustering"],
+                    "trait_probes": cv["trait_probes"],
+                    "continuous_corrs": cv["continuous_corrs"],
+                    "pca_var_exp": cv["pca_var_exp"],
+                }
+                for ck, cv in b_val["cohorts"].items()
+            },
+        }
+    (enc_out / "embeddings_summary.json").write_text(json.dumps(clean_json(emb_summary), separators=(",", ":")))
+
+    # Build spotlight & cross-encoder summary for both cohorts
+    ftv_mask = cs["use_ftv"].astype(bool)
+    trained_mask = cs["branch"] != "S1-PCA"
+    pca_mask = cs["branch"] == "S1-PCA"
+
+    top_cv_row = cs.sort_values(["cv_Uno", "cv_C"], ascending=False).iloc[0]
+    top_nact_row = cs.sort_values(["nact_Uno", "nact_C"], ascending=False).iloc[0]
+    no_ftv_row = cs[~ftv_mask].sort_values(["nact_Uno", "nact_C"], ascending=False).iloc[0]
+
+    # Lead model: for meddinov3 use the canonical lead; for others use top balanced or top external
+    if enc == "meddinov3" and (cs["cell"] == "S1-H-MR__first_ftv__concat__W37").any():
+        lead_row = cs[cs["cell"] == "S1-H-MR__first_ftv__concat__W37"].iloc[0]
+    else:
+        lead_row = top_nact_row
+
+    spotlight = {
+        "top_cv": {
+            "cell": str(top_cv_row["cell"]),
+            "label": "CV-Selected Winner (leak-free)",
+            "km_key": "top_cv",
+            "cv_Uno": r4(top_cv_row["cv_Uno"]),
+            "nact_Uno": r4(top_cv_row["nact_Uno"]),
+            "n_params": int(top_cv_row["n_params"]),
+        },
+        "lead": {
+            "cell": str(lead_row["cell"]),
+            "label": f"{ENCODER_SPECS[enc]['name']} Lead",
+            "km_key": "top_sep",
+            "cv_Uno": r4(lead_row["cv_Uno"]),
+            "nact_Uno": r4(lead_row["nact_Uno"]),
+            "n_params": int(lead_row["n_params"]),
+        },
+        "peak": {
+            "cell": str(top_nact_row["cell"]),
+            "label": f"{ENCODER_SPECS[enc]['name']} Peak External",
+            "km_key": "top_mtl",
+            "cv_Uno": r4(top_nact_row["cv_Uno"]),
+            "nact_Uno": r4(top_nact_row["nact_Uno"]),
+            "n_params": int(top_nact_row["n_params"]),
+        },
+        "no_ftv": {
+            "cell": str(no_ftv_row["cell"]),
+            "label": f"{ENCODER_SPECS[enc]['name']} Best No-FTV",
+            "km_key": "best_no_ftv",
+            "cv_Uno": r4(no_ftv_row["cv_Uno"]),
+            "nact_Uno": r4(no_ftv_row["nact_Uno"]),
+            "n_params": int(no_ftv_row["n_params"]),
+        },
+    }
+
+    def auc_curve_for(cell_id: str, coh_tbl: str) -> list[float | None]:
+        sub = auc_piv[(auc_piv["cell"] == cell_id) & (auc_piv["cohort"] == coh_tbl)]
+        if sub.empty:
+            return [None] * 5
+        r = sub.iloc[0]
+        return [r4(r[c]) for c in AUC_COLS]
+
+    cohorts_summary = {}
+    for coh_key, cs_prefix, tbl_coh, emb_coh in (
+        ("nact", "nact", "nact", "nact"),
+        ("cv", "cv", "ispy1_cv", "ispy1_oof"),
+    ):
+        uno_col = f"{cs_prefix}_Uno"
+        c_col = f"{cs_prefix}_C"
+        ibs_col = f"{cs_prefix}_IBS"
+        iauc_col = f"{cs_prefix}_iAUC"
+
+        top_coh_row = cs.sort_values([uno_col, c_col], ascending=False).iloc[0]
+        top_noftv_coh = cs[(~ftv_mask) & trained_mask].sort_values([uno_col, c_col], ascending=False).iloc[0]
+
+        # Best 3-year Net Benefit at 25% threshold across top_sep / top_mtl
+        nbs = []
+        for k in ("top_sep", "top_mtl"):
+            if k in km_dca:
+                d3 = km_dca[k]["cohorts"][tbl_coh]["dca_3y"]
+                idx = d3["thresholds"].index(0.25) if 0.25 in d3["thresholds"] else min(20, len(d3["net_benefit"]) - 1)
+                nbs.append(float(d3["net_benefit"][idx]))
+        best_nb25 = r4(max(nbs)) if nbs else None
+
+        cv_km = km_dca["top_cv"]["cohorts"][tbl_coh]
+        lead_km = km_dca["top_sep"]["cohorts"][tbl_coh]
+
+        # Modality-block FI (prefer full dir_ftv model for fair cross-encoder MRI contribution)
+        sub_fi = fi[(fi["cohort"] == tbl_coh) & (fi["domain"] == "Block")]
+        dir_cells = [c for c in sub_fi["cell"].unique() if "__dir_ftv__" in c]
+        fi_cell = dir_cells[0] if dir_cells else (str(sub_fi["cell"].iloc[0]) if len(sub_fi) else "")
+        grp_fi = sub_fi[sub_fi["cell"] == fi_cell].set_index("feature") if fi_cell else pd.DataFrame()
+
+        def fi_val(feat_name: str) -> float:
+            return r4(float(grp_fi.loc[feat_name, "drop_uno_mean"])) if feat_name in grp_fi.index else 0.0
+
+        eb = emb["branches"]
+        r_trained = abs(float(eb["S1-H-MR"]["cohorts"][emb_coh]["continuous_corrs"]["Δlog FTV"]["speed_r"]))
+        r_pca = abs(float(eb["S1-PCA"]["cohorts"][emb_coh]["continuous_corrs"]["Δlog FTV"]["speed_r"]))
+        sub_delta = float(eb["S1-H-MR"]["cohorts"][emb_coh]["subtype_clustering"]["delta_cos"])
+
+        cohorts_summary[coh_key] = {
+            "ftv_all": {
+                "Uno": dist_stats(cs[ftv_mask][uno_col]),
+                "C": dist_stats(cs[ftv_mask][c_col]),
+                "iAUC": dist_stats(cs[ftv_mask][iauc_col]),
+                "IBS": dist_stats(cs[ftv_mask][ibs_col]),
+            },
+            "noftv_trained": {
+                "Uno": dist_stats(cs[(~ftv_mask) & trained_mask][uno_col]),
+                "C": dist_stats(cs[(~ftv_mask) & trained_mask][c_col]),
+                "iAUC": dist_stats(cs[(~ftv_mask) & trained_mask][iauc_col]),
+                "IBS": dist_stats(cs[(~ftv_mask) & trained_mask][ibs_col]),
+            },
+            "noftv_pca": {
+                "Uno": dist_stats(cs[(~ftv_mask) & pca_mask][uno_col]),
+                "C": dist_stats(cs[(~ftv_mask) & pca_mask][c_col]),
+                "iAUC": dist_stats(cs[(~ftv_mask) & pca_mask][iauc_col]),
+                "IBS": dist_stats(cs[(~ftv_mask) & pca_mask][ibs_col]),
+            },
+            "ftv_pca": {
+                "Uno": dist_stats(cs[ftv_mask & pca_mask][uno_col]),
+            },
+            "peak_cell": str(top_coh_row["cell"]),
+            "peak_Uno": r4(top_coh_row[uno_col]),
+            "peak_iAUC": r4(top_coh_row[iauc_col]),
+            "peak_IBS": r4(top_coh_row[ibs_col]),
+            "peak_auc_curve": auc_curve_for(str(top_coh_row["cell"]), tbl_coh),
+            "noftv_peak_cell": str(top_noftv_coh["cell"]),
+            "noftv_peak_Uno": r4(top_noftv_coh[uno_col]),
+            "noftv_peak_iAUC": r4(top_noftv_coh[iauc_col]),
+            "noftv_auc_curve": auc_curve_for(str(top_noftv_coh["cell"]), tbl_coh),
+            "cv_selected_cell": str(top_cv_row["cell"]),
+            "cv_selected_Uno": r4(top_cv_row[uno_col]),
+            "cv_selected_iAUC": r4(top_cv_row[iauc_col]),
+            "cv_selected_IBS": r4(top_cv_row[ibs_col]),
+            "cv_selected_auc_curve": auc_curve_for(str(top_cv_row["cell"]), tbl_coh),
+            "cv_selected_hr": r4(cv_km["hr_high_vs_low"]["hr"]),
+            "cv_selected_logrank_p": r4(cv_km["logrank"]["p"]),
+            "lead_hr": r4(lead_km["hr_high_vs_low"]["hr"]),
+            "lead_logrank_p": r4(lead_km["logrank"]["p"]),
+            "best_nb25": best_nb25,
+            "fi_cell": fi_cell,
+            "fi_blocks": {
+                "contrastive_mri": fi_val("ALL Contrastive MRI features"),
+                "ftv": fi_val("ALL MRI tumor volumes (FTV)"),
+                "clinical": fi_val("ALL Clinical (ER, PR, HER2, Age)"),
+            },
+            "stage1_shrinkage_r_trained": r4(r_trained),
+            "stage1_shrinkage_r_pca": r4(r_pca),
+            "stage1_subtype_delta_cos": r4(sub_delta),
+        }
+
+    enc_summary = {
+        "id": enc,
+        **ENCODER_SPECS[enc],
+        "n_cells": int(len(cs)),
+        "cohorts": cohorts_summary,
+    }
+    return spotlight, enc_summary
+
+
+def export_all(src_root: Path, out_root: Path) -> None:
+    out_ts_root = out_root / "two_stage"
+    out_enc_summary = out_root / "encoders"
+    out_study = out_root / "study"
+
+    # Clean stale flat two_stage directory before regenerating per-encoder folders
+    if out_ts_root.exists():
+        shutil.rmtree(out_ts_root)
+    for d in (out_ts_root, out_enc_summary, out_study):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # 1. Reference anchors from results/table.csv
     res_tbl = pd.read_csv(src_root / "results" / "table.csv")
     ref_models = {
         "ref:pca_lin": ("cf:CF-CTRL", "PCA + Linear Survival Control"),
@@ -171,7 +462,7 @@ def export_all(src_root: Path, out_root: Path) -> None:
                 if m_src in cs_sub.index:
                     entry[f"{coh_dst}_{m_dst}"] = r4(cs_sub.loc[m_src, "mean"])
                     entry[f"{coh_dst}_{m_dst}_sd"] = r4(cs_sub.loc[m_src, "sd"])
-            aucs = {ac: r4(cs_sub.loc[ac, "mean"]) for ac in auc_cols if ac in cs_sub.index}
+            aucs = {ac: r4(cs_sub.loc[ac, "mean"]) for ac in AUC_COLS if ac in cs_sub.index}
             if aucs:
                 entry[f"{coh_dst}_iAUC"] = r4(sum(v for v in aucs.values() if v is not None) / len(aucs))
                 ref_auc_rows.append({"cell": ref_id, "cohort": coh_dst, **aucs})
@@ -180,52 +471,22 @@ def export_all(src_root: Path, out_root: Path) -> None:
             entry["n_params"] = int(round(float(fit_sub.loc["n_params", "mean"])))
         ref_summaries.append(entry)
 
-    if ref_auc_rows:
-        auc_piv = pd.concat([auc_piv, pd.DataFrame(ref_auc_rows)], ignore_index=True)
-    auc_piv[["cell", "cohort", *auc_cols]].to_csv(out_ts / "time_auc.csv", index=False)
+    # 2. Export all 5 encoders
+    encoder_spotlights = {}
+    encoder_summaries = []
+    for enc in ENCODER_ORDER:
+        enc_src = (src_root / "two_stage") if enc == "meddinov3" else (src_root / "two_stage_encoders" / enc / "results")
+        if not enc_src.exists():
+            raise FileNotFoundError(f"Missing encoder source directory: {enc_src}")
+        sp, summary = export_encoder_bundle(enc, enc_src, out_ts_root / enc, ref_auc_rows)
+        encoder_spotlights[enc] = sp
+        encoder_summaries.append(summary)
 
-    # 3. Scale trace (2520 rows -> compact)
-    st = pd.read_csv(ts_src / "scale_trace.csv")
-    for col in st.select_dtypes(include="float").columns:
-        st[col] = st[col].round(4)
-    st.to_csv(out_ts / "scale_trace.csv", index=False)
+    (out_enc_summary / "summary.json").write_text(
+        json.dumps(clean_json({"order": ENCODER_ORDER, "encoders": encoder_summaries}), separators=(",", ":"))
+    )
 
-    # 4. Stage-1 summary & feature importance
-    s1 = pd.read_csv(ts_src / "stage1_summary.csv")
-    for col in s1.select_dtypes(include="float").columns:
-        s1[col] = s1[col].round(5)
-    s1.to_csv(out_ts / "stage1_summary.csv", index=False)
-
-    fi = pd.read_csv(ts_src / "feature_importance.csv")
-    for col in fi.select_dtypes(include="float").columns:
-        fi[col] = fi[col].round(4)
-    fi.to_csv(out_ts / "feature_importance.csv", index=False)
-
-    # 5. KM + DCA (cleaned floats)
-    km_dca = json.loads((ts_src / "km_dca.json").read_text())
-    (out_ts / "km_dca.json").write_text(json.dumps(clean_json(km_dca), separators=(",", ":")))
-
-    # 6. Embeddings split per branch + lightweight summary index
-    emb = json.loads((ts_src / "embedding_analysis.json").read_text())
-    emb_summary = {"branches": {}}
-    for b_key, b_val in emb["branches"].items():
-        (out_emb / f"{b_key}.json").write_text(json.dumps(clean_json(b_val), separators=(",", ":")))
-        emb_summary["branches"][b_key] = {
-            "label": b_val["label"],
-            "cohorts": {
-                ck: {
-                    "n": cv["n"],
-                    "subtype_clustering": cv["subtype_clustering"],
-                    "trait_probes": cv["trait_probes"],
-                    "continuous_corrs": cv["continuous_corrs"],
-                    "pca_var_exp": cv["pca_var_exp"],
-                }
-                for ck, cv in b_val["cohorts"].items()
-            },
-        }
-    (out_ts / "embeddings_summary.json").write_text(json.dumps(clean_json(emb_summary), separators=(",", ":")))
-
-    # 7. Broader study benchmarks (10k + 1k combined wide table)
+    # 3. Broader study benchmarks (10k + 1k combined wide table)
     study_frames = []
     for cap_label, rel in (("10k", "results/table.csv"), ("1k", "results-1k/table.csv")):
         p = src_root / rel
@@ -263,53 +524,29 @@ def export_all(src_root: Path, out_root: Path) -> None:
         study_all[col] = study_all[col].round(4)
     study_all.to_csv(out_study / "models.csv", index=False)
 
-    # 8. Manifest (lightweight initial boot metadata)
+    # 4. Manifest
+    ts_src = src_root / "two_stage"
     repro = json.loads((ts_src / "repro.json").read_text()) if (ts_src / "repro.json").exists() else {}
     km_ref = json.loads((ts_src / "km_ref.json").read_text()) if (ts_src / "km_ref.json").exists() else {}
 
-    top_cv_row = cs.loc[cs["cv_Uno"].idxmax()]
-    top_nact_row = cs.loc[cs["nact_Uno"].idxmax()]
-    lead_row = cs.loc[cs["cell"] == "S1-H-MR__first_ftv__concat__W37"].iloc[0]
-
     manifest = {
-        "schema_version": 1,
-        "two_stage_cells": int(len(cs)),
+        "schema_version": 2,
+        "default_encoder": "meddinov3",
+        "two_stage_cells": 504,
+        "total_encoder_cells": 504 * len(ENCODER_ORDER),
         "study_models_10k": int((study_all["cap"] == "10k").sum()),
         "study_models_1k": int((study_all["cap"] == "1k").sum()),
         "repro": repro,
         "km_ref": clean_json(km_ref),
         "references": ref_summaries,
-        "spotlight": {
-            "top_cv": {
-                "cell": str(top_cv_row["cell"]),
-                "label": "CV-Selected Winner (leak-free)",
-                "km_key": "top_cv",
-                "cv_Uno": r4(top_cv_row["cv_Uno"]),
-                "nact_Uno": r4(top_cv_row["nact_Uno"]),
-                "n_params": int(top_cv_row["n_params"]),
-            },
-            "lead": {
-                "cell": str(lead_row["cell"]),
-                "label": "Two-Stage Contrastive + pCR (Lead)",
-                "km_key": "top_sep",
-                "cv_Uno": r4(lead_row["cv_Uno"]),
-                "nact_Uno": r4(lead_row["nact_Uno"]),
-                "n_params": int(lead_row["n_params"]),
-            },
-            "peak": {
-                "cell": str(top_nact_row["cell"]),
-                "label": "Two-Stage Dynamic MTL (Peak External)",
-                "km_key": "top_mtl",
-                "cv_Uno": r4(top_nact_row["cv_Uno"]),
-                "nact_Uno": r4(top_nact_row["nact_Uno"]),
-                "n_params": int(top_nact_row["n_params"]),
-            },
-            "no_ftv": {
-                "cell": "S1-H-MR__dir__concat__EQ",
-                "label": "Two-Stage Without Tumour Volume",
-                "km_key": "best_no_ftv",
+        "encoders": {
+            "order": ENCODER_ORDER,
+            "specs": {
+                enc: {**ENCODER_SPECS[enc], "spotlight": encoder_spotlights[enc]}
+                for enc in ENCODER_ORDER
             },
         },
+        "spotlight": encoder_spotlights["meddinov3"],
         "axes": {
             "branch": BRANCH_META,
             "aligned": ALIGNED_META,
@@ -326,7 +563,7 @@ def export_all(src_root: Path, out_root: Path) -> None:
         if p.is_file():
             sz = p.stat().st_size
             total += sz
-            print(f"  {p.relative_to(out_root)!s:38s} {sz/1024:7.1f} KB")
+            print(f"  {p.relative_to(out_root)!s:48s} {sz/1024:7.1f} KB")
     print(f"  TOTAL: {total/1024:.1f} KB")
 
 
