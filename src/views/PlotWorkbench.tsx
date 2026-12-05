@@ -166,7 +166,7 @@ export function PlotWorkbench({
 
   const refLines = useMemo(() => {
     if (!showBaselines) return [];
-    const out: { label: string; value: number; color: string }[] = [];
+    const out: { label: string; value: number; color: string; align: 'insideEndTop' | 'insideStartTop' }[] = [];
     for (const r of manifest.references) {
       let val: number | undefined;
       const prefix = cohort === 'nact' ? 'nact' : 'ispy1_cv';
@@ -176,8 +176,18 @@ export function PlotWorkbench({
       else if (metric === 'IBS') val = r[`${prefix}_IBS`];
       if (val != null) {
         const color =
-          r.id === 'ref:e2e' ? pal.blue : r.id === 'ref:pca_lin' ? pal.orangeDark : pal.muted;
-        out.push({ label: `${r.label}: ${mInfo.fmt(val)}`, value: val, color });
+          r.id === 'ref:e2e'
+            ? pal.blue
+            : r.id === 'ref:pca_lin'
+            ? pal.muted
+            : r.id === 'ref:cf_ridge'
+            ? pal.teal
+            : r.id === 'ref:cf_mtlr'
+            ? pal.green
+            : pal.muted;
+        const align: 'insideEndTop' | 'insideStartTop' =
+          r.id === 'ref:cf_ridge' || r.id === 'ref:e2e' ? 'insideStartTop' : 'insideEndTop';
+        out.push({ label: `${r.label}: ${mInfo.fmt(val)}`, value: val, color, align });
       }
     }
     return out;
@@ -215,10 +225,19 @@ export function PlotWorkbench({
   const flexibleOption: EChartsCoreOption = useMemo(() => {
     const isNumericX = xAxis === 'log_params' || xAxis === 'cv_metric' || xAxis === 'train_C';
     const colorKeys = colorBy === 'none' ? ['all'] : axisOrder(colorBy).filter((v) => (filters[colorBy] as string[]).includes(v));
+    const branchColors: Record<string, string> = {
+      'S1-H-MR': pal.orange,
+      'S1-H-RNC': pal.red,
+      'S1-L-MR': pal.blue,
+      'S1-L-RNC': pal.teal,
+      'S1-P-MR': pal.green,
+      'S1-P-RNC': pal.purple,
+      'S1-PCA': pal.muted,
+    };
     const colorMap: Record<string, string> = {};
     colorKeys.forEach((k, idx) => {
       if (colorBy === 'use_ftv') colorMap[k] = k === 'true' ? pal.orange : pal.muted;
-      else if (colorBy === 'branch' && k === 'S1-PCA') colorMap[k] = pal.blue;
+      else if (colorBy === 'branch') colorMap[k] = branchColors[k] ?? pal.series[idx % pal.series.length];
       else if (colorBy === 'fusion') colorMap[k] = k === 'concat' ? pal.green : pal.blue;
       else colorMap[k] = pal.series[idx % pal.series.length];
     });
@@ -227,7 +246,7 @@ export function PlotWorkbench({
       yAxis: rl.value,
       name: rl.label,
       lineStyle: { color: rl.color, type: 'dashed', width: 1.5 },
-      label: { formatter: rl.label, position: 'insideEndTop', color: rl.color, fontSize: 10.5 },
+      label: { formatter: rl.label, position: rl.align, color: rl.color, fontSize: 10.5 },
     }));
 
     if (isNumericX) {
@@ -266,6 +285,7 @@ export function PlotWorkbench({
         return {
           name: colorBy === 'none' ? 'All filtered' : axisOptionLabel(colorBy, ck, manifest),
           type: 'scatter',
+          itemStyle: { color: colorMap[ck] },
           data: pts,
           emphasis: { scale: 1.35 },
           markLine: ck === colorKeys[0] && markLineData.length ? { silent: true, symbol: 'none', data: markLineData } : undefined,
@@ -319,8 +339,8 @@ export function PlotWorkbench({
               .join('<br/>');
           },
         },
-        legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 11 } },
-        grid: { left: 58, right: 24, top: 44, bottom: 52 },
+        legend: { top: 0, left: 0, right: 62, textStyle: { color: pal.ink2, fontSize: 11 } },
+        grid: { left: 58, right: 24, top: 56, bottom: 52 },
         xAxis: {
           type: 'value',
           name: xTitle,
@@ -362,11 +382,12 @@ export function PlotWorkbench({
 
     const series: Record<string, unknown>[] = [];
     const nColors = colorKeys.length;
+    const sameAxis = colorBy === xAxis;
 
     colorKeys.forEach((ck, ci) => {
       const sub = filtered.filter((c) => (colorBy === 'none' ? true : axisValue(c, colorBy) === ck));
-      const offset = nColors > 1 ? ((ci / (nColors - 1)) - 0.5) * 0.44 : 0;
-      const spread = nColors > 1 ? 0.14 : 0.28;
+      const offset = nColors > 1 && !sameAxis ? ((ci / (nColors - 1)) - 0.5) * 0.44 : 0;
+      const spread = nColors > 1 && !sameAxis ? 0.14 : 0.28;
       const pts = sub
         .map((c) => {
           const xi = cats.indexOf(axisValue(c, xAxis));
@@ -379,7 +400,7 @@ export function PlotWorkbench({
             symbolSize: isPinned ? 11 : 6.5,
             itemStyle: isPinned
               ? { color: colorMap[ck], borderColor: pal.ink, borderWidth: 2 }
-              : { color: hexToRgba(colorMap[ck], 0.65) },
+              : { color: hexToRgba(colorMap[ck], 0.7) },
           };
         })
         .filter(Boolean);
@@ -387,6 +408,7 @@ export function PlotWorkbench({
       series.push({
         name: colorBy === 'none' ? 'Configurations' : axisOptionLabel(colorBy, ck, manifest),
         type: 'scatter',
+        itemStyle: { color: colorMap[ck] },
         data: pts,
         z: 3,
         markLine: ci === 0 && markLineData.length ? { silent: true, symbol: 'none', data: markLineData } : undefined,
@@ -459,19 +481,23 @@ export function PlotWorkbench({
       },
       legend: {
         top: 0,
+        left: 0,
+        right: 62,
         data: colorKeys.map((ck) => (colorBy === 'none' ? 'Configurations' : axisOptionLabel(colorBy, ck, manifest))),
         textStyle: { color: pal.ink2, fontSize: 11 },
       },
-      grid: { left: 58, right: 24, top: 44, bottom: 64 },
+      grid: { left: 58, right: 24, top: 58, bottom: 64 },
       xAxis: {
         type: 'value',
-        min: -0.55,
-        max: cats.length - 0.45,
-        interval: 1,
+        min: -0.5,
+        max: cats.length - 0.5,
+        interval: 0.5,
+        axisTick: { show: false },
         axisLabel: {
           color: pal.ink,
           fontSize: 11,
-          formatter: (v: number) => (Number.isInteger(v) && catLabels[v] ? catLabels[v] : ''),
+          formatter: (v: number) =>
+            Math.abs(v - Math.round(v)) < 1e-6 && catLabels[Math.round(v)] ? catLabels[Math.round(v)] : '',
           rotate: cats.length > 5 ? 16 : 0,
         },
         axisLine: { lineStyle: { color: pal.axis } },
@@ -480,9 +506,11 @@ export function PlotWorkbench({
       yAxis: {
         type: 'value',
         name: `${cohLabel} ${mInfo.short}`,
+        nameLocation: 'middle',
+        nameGap: 44,
         scale: true,
         axisLabel: { color: pal.ink2 },
-        axisLine: { lineStyle: { color: pal.axis } },
+        axisLine: { onZero: false, lineStyle: { color: pal.axis } },
         splitLine: { lineStyle: { color: pal.grid } },
       },
       series,
@@ -703,8 +731,8 @@ export function PlotWorkbench({
           return '';
         },
       },
-      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 11 } },
-      grid: { left: 58, right: 24, top: 44, bottom: 52 },
+      legend: { top: 0, left: 0, right: 62, textStyle: { color: pal.ink2, fontSize: 11 } },
+      grid: { left: 58, right: 24, top: 52, bottom: 52 },
       xAxis: {
         type: 'value',
         name: `Internal I-SPY 1 CV (${mInfo.short})`,
@@ -724,8 +752,8 @@ export function PlotWorkbench({
         splitLine: { lineStyle: { color: pal.grid } },
       },
       series: [
-        { name: 'Two-Stage + FTV', type: 'scatter', data: makePts(withFtv, pal.orange) },
-        { name: 'Two-Stage (no FTV)', type: 'scatter', data: makePts(noFtv, pal.muted) },
+        { name: 'Two-Stage + FTV', type: 'scatter', itemStyle: { color: pal.orange }, data: makePts(withFtv, pal.orange) },
+        { name: 'Two-Stage (no FTV)', type: 'scatter', itemStyle: { color: pal.muted }, data: makePts(noFtv, pal.muted) },
         {
           name: 'Study Baselines',
           type: 'scatter',
@@ -740,6 +768,7 @@ export function PlotWorkbench({
           type: 'scatter',
           symbol: 'triangle',
           symbolSize: 14,
+          itemStyle: { color: pal.red },
           label: { show: true, position: 'right', formatter: '{b}', color: pal.ink, fontSize: 10.5 },
           data: spotlights,
         },

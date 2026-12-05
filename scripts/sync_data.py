@@ -447,9 +447,11 @@ def export_all(src_root: Path, out_root: Path) -> None:
     # 1. Reference anchors from results/table.csv
     res_tbl = pd.read_csv(src_root / "results" / "table.csv")
     ref_models = {
-        "ref:pca_lin": ("cf:CF-CTRL", "PCA + Linear Survival Control"),
-        "ref:e2e":     ("d10k:D-SURV-AUG", "Single-Stage Neural Baseline"),
-        "ref:km":      ("reference:KM", "Kaplan-Meier (no covariates)"),
+        "ref:pca_lin":  ("cf:CF-CTRL", "PCA-8 + Linear Cox (convex S2)"),
+        "ref:cf_ridge": ("cf:CF-A-MR", "Contrastive + Ridge Cox (convex S2)"),
+        "ref:cf_mtlr":  ("probe:CF-A-MR__S-MTLR", "Contrastive + MTLR (convex S2)"),
+        "ref:e2e":      ("d10k:D-SURV-AUG", "Single-Stage Neural Baseline"),
+        "ref:km":       ("reference:KM", "Kaplan-Meier (no covariates)"),
     }
     ref_summaries = []
     ref_auc_rows = []

@@ -441,7 +441,7 @@ export function EncoderAblationView({
           const isPinned = pinned.includes(pinId);
           const isTrained = c.branch !== 'S1-PCA';
           const offset = isTrained ? -0.17 : 0.17;
-          const color = isTrained ? enc.color : pal.muted;
+          const color = isTrained ? pal.orange : pal.muted;
           const pt = {
             value: [ei + offset + hashUnit(`${enc.id}:${c.cell}`) * 0.18, y],
             pinId,
@@ -594,11 +594,13 @@ export function EncoderAblationView({
         type: 'value',
         min: -0.5,
         max: names.length - 0.5,
-        interval: 1,
+        interval: 0.5,
+        axisTick: { show: false },
         axisLabel: {
           color: pal.ink,
           fontSize: 11.5,
-          formatter: (v: number) => (Number.isInteger(v) && names[v] ? names[v] : ''),
+          formatter: (v: number) =>
+            Math.abs(v - Math.round(v)) < 1e-6 && names[Math.round(v)] ? names[Math.round(v)] : '',
         },
         axisLine: { lineStyle: { color: pal.axis } },
         splitLine: { show: false },
@@ -608,6 +610,7 @@ export function EncoderAblationView({
         name: `${cohShort} Uno's C`,
         scale: true,
         axisLabel: { color: pal.ink2 },
+        axisLine: { onZero: false, lineStyle: { color: pal.axis } },
         splitLine: { lineStyle: { color: pal.grid } },
       },
       series,

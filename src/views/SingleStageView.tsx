@@ -18,6 +18,18 @@ interface SingleStageViewProps {
   dark: boolean;
 }
 
+const LOSS_META: { code: string; label: string }[] = [
+  { code: 'S-PMF', label: 'Bin Softmax (PMF)' },
+  { code: 'S-DH', label: 'DeepHit' },
+  { code: 'S-MTLR', label: 'MTLR' },
+  { code: 'S-WEIB', label: 'Weibull' },
+  { code: 'S-DT', label: 'Discrete-Time Hazard' },
+  { code: 'S-RIDGE', label: 'Ridge Cox' },
+  { code: 'S-ENET', label: 'Elastic-Net Cox' },
+  { code: 'S-RANK', label: 'Pairwise Ranking' },
+  { code: 'S-GBM', label: 'Boosted Cox Trees' },
+];
+
 function getStudyMetric(m: StudyModel, cohort: Cohort, metric: MetricKey): number | null {
   if (metric === 'pcr_AUC') return m.cv_pcr_AUC;
   if (metric === 'overfit_gap') {
@@ -25,10 +37,22 @@ function getStudyMetric(m: StudyModel, cohort: Cohort, metric: MetricKey): numbe
     const held = cohort === 'nact' ? m.nact_C : m.cv_C;
     return held == null ? null : m.train_C - held;
   }
-  if (metric === 'iAUC') return null; // iAUC is not in study/models.csv; gracefully handled
+  if (metric === 'iAUC') return null;
   const key = `${cohort}_${metric}` as keyof StudyModel;
   const v = m[key];
   return typeof v === 'number' && !Number.isNaN(v) ? v : null;
+}
+
+function classifyBucket(m: StudyModel): string {
+  const isProbe = m.family === 'probe' || m.family === 'cf';
+  if (!isProbe) {
+    if (m.branch_family === 'Gated fusion') return 'Single-Stage\nGated Neural';
+    if (m.branch_family === 'Sequence') return 'Single-Stage\nSequence Neural';
+    return 'End-to-End\nContrastive Neural';
+  }
+  if (m.model.includes('CTRL')) return 'PCA-8 Control +\nConvex S2';
+  if (m.branch_family === 'Contrastive') return 'Contrastive +\nConvex S2 (#200/#211)';
+  return 'Frozen Gated/Seq +\nConvex Probe';
 }
 
 export function SingleStageView({
@@ -48,7 +72,7 @@ export function SingleStageView({
   const [cap, setCap] = useState<'10k' | '1k'>('10k');
   const [readoutFilter, setReadoutFilter] = useState<'all' | 'neural' | 'probe'>('all');
   const [familyFilter, setFamilyFilter] = useState<string[]>(['Gated fusion', 'Sequence', 'Contrastive']);
-  const [plotKind, setPlotKind] = useState<'family' | 'cv_vs_nact' | 'params'>('family');
+  const [plotKind, setPlotKind] = useState<'family' | 'stage2_loss' | 'cv_vs_nact' | 'params'>('family');
   const [includeTwoStage, setIncludeTwoStage] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -56,7 +80,6 @@ export function SingleStageView({
     loadStudyModels().then(setModels);
   }, []);
 
-  // If user selected iAUC globally (which earlier study models don't have), fall back to Uno's C cleanly with a notice
   const effMetric: MetricKey = metric === 'iAUC' ? 'Uno' : metric;
   const mInfo = METRIC_INFO[effMetric];
   const cohLabel = cohort === 'nact' ? 'External NACT-Pilot' : 'Internal I-SPY 1 CV';
@@ -78,29 +101,110 @@ export function SingleStageView({
   const twoStageFtv = useMemo(() => cells.filter((c) => c.use_ftv), [cells]);
 
   const chartOption: EChartsCoreOption = useMemo(() => {
-    const familyColor = (bf: string, isProbe: boolean) => {
-      if (bf === 'Gated fusion') return pal.blue;
-      if (bf === 'Sequence') return pal.green;
-      if (bf === 'Contrastive') return isProbe ? pal.orange : pal.orangeDark;
-      return pal.muted;
-    };
+    // Mode 2: Apples-to-apples Stage-2 Loss comparison (Trained Contrastive vs PCA-8 CF-CTRL)
+    if (plotKind === 'stage2_loss') {
+      const probeRows = (models ?? []).filter((m) => m.cap === '10k' && m.family === 'probe' && m.branch_family === 'Contrastive');
+      const rows = LOSS_META.map((lm) => {
+        const sub = probeRows.filter((m) => m.head === lm.code);
+        const ctrlRow = sub.find((m) => m.model.includes('CF-CTRL'));
+        const trained = sub.filter((m) => !m.model.includes('CF-CTRL'));
+        const ctrlVal = ctrlRow ? getStudyMetric(ctrlRow, cohort, effMetric) : null;
+        const tVals = trained.map((m) => getStudyMetric(m, cohort, effMetric)).filter((v): v is number => v != null);
+        const st = statsOf(tVals);
+        const bestVal = tVals.length ? (mInfo.higherIsBetter ? st.max : st.min) : null;
+        return { ...lm, ctrlVal, medVal: tVals.length ? st.median : null, bestVal, n: tVals.length };
+      }).filter((r) => r.ctrlVal != null && r.medVal != null);
+
+      const rev = [...rows].reverse();
+      return {
+        backgroundColor: 'transparent',
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          backgroundColor: pal.surface,
+          borderColor: pal.axis,
+          textStyle: { color: pal.ink, fontSize: 12 },
+          formatter: (items: { dataIndex: number }[]) => {
+            const r = rev[items[0]?.dataIndex ?? 0];
+            if (!r) return '';
+            const dMed = r.medVal != null && r.ctrlVal != null ? r.medVal - r.ctrlVal : 0;
+            const dBest = r.bestVal != null && r.ctrlVal != null ? r.bestVal - r.ctrlVal : 0;
+            return [
+              `<b>${r.label} (${r.code})</b>`,
+              `PCA-8 Control (CF-CTRL): <b>${mInfo.fmt(r.ctrlVal)}</b>`,
+              `Trained Contrastive Median (${r.n} branches): <b>${mInfo.fmt(r.medVal)}</b> (${dMed >= 0 ? '+' : ''}${dMed.toFixed(3)})`,
+              `Trained Contrastive Best: <b>${mInfo.fmt(r.bestVal)}</b> (${dBest >= 0 ? '+' : ''}${dBest.toFixed(3)})`,
+            ].join('<br/>');
+          },
+        },
+        legend: { top: 0, left: 0, right: 62, textStyle: { color: pal.ink2, fontSize: 11 } },
+        grid: { left: 165, right: 44, top: 46, bottom: 48 },
+        xAxis: {
+          type: 'value',
+          name: `${cohLabel} ${mInfo.short} (same Stage-2 loss, apples-to-apples)`,
+          nameLocation: 'middle',
+          nameGap: 30,
+          scale: true,
+          axisLabel: { color: pal.ink2 },
+          splitLine: { lineStyle: { color: pal.grid } },
+        },
+        yAxis: {
+          type: 'category',
+          data: rev.map((r) => r.label),
+          axisLabel: { color: pal.ink, fontSize: 11.5 },
+          axisLine: { lineStyle: { color: pal.axis } },
+        },
+        series: [
+          {
+            name: 'PCA-8 Control (CF-CTRL)',
+            type: 'bar',
+            barMaxWidth: 12,
+            itemStyle: { color: pal.muted, borderRadius: 2 },
+            data: rev.map((r) => (r.ctrlVal == null ? null : Number(r.ctrlVal.toFixed(4)))),
+          },
+          {
+            name: 'Trained Contrastive Median (16 branches)',
+            type: 'bar',
+            barMaxWidth: 12,
+            itemStyle: { color: pal.teal, borderRadius: 2 },
+            data: rev.map((r) => (r.medVal == null ? null : Number(r.medVal.toFixed(4)))),
+          },
+          {
+            name: 'Trained Contrastive Best',
+            type: 'bar',
+            barMaxWidth: 12,
+            itemStyle: { color: pal.orange, borderRadius: 2 },
+            data: rev.map((r) => (r.bestVal == null ? null : Number(r.bestVal.toFixed(4)))),
+          },
+        ],
+      };
+    }
+
+    const bucketDefs: { label: string; color: string }[] = [
+      { label: 'Single-Stage\nGated Neural', color: pal.blue },
+      { label: 'Single-Stage\nSequence Neural', color: pal.green },
+      { label: 'End-to-End\nContrastive Neural', color: pal.orangeDark },
+      { label: 'Frozen Gated/Seq +\nConvex Probe', color: pal.purple },
+      { label: 'PCA-8 Control +\nConvex S2', color: pal.muted },
+      { label: 'Contrastive +\nConvex S2 (#200/#211)', color: pal.teal },
+    ];
+    const twoStageLabel = `Two-Stage MLP\n(${encName} +FTV)`;
+    if (includeTwoStage) {
+      bucketDefs.push({ label: twoStageLabel, color: pal.orange });
+    }
 
     if (plotKind === 'family') {
-      const buckets: { label: string; color: string; items: { id: string; title: string; val: number; sub: string }[] }[] = [
-        { label: 'Single-Stage\nGated Neural', color: pal.blue, items: [] },
-        { label: 'Single-Stage\nSequence Neural', color: pal.green, items: [] },
-        { label: 'End-to-End\nContrastive Neural', color: pal.orangeDark, items: [] },
-        { label: 'Frozen Branch +\nConvex Probe (#211)', color: pal.purple, items: [] },
-      ];
-      if (includeTwoStage) {
-        buckets.push({ label: `Two-Stage Clean\n(${encName} +FTV)`, color: pal.orange, items: [] });
-      }
+      const buckets = bucketDefs.map((b) => ({
+        ...b,
+        items: [] as { id: string; title: string; val: number; sub: string }[],
+      }));
+      const bucketIdx = new Map(buckets.map((b, i) => [b.label, i]));
 
       for (const m of filtered) {
         const v = getStudyMetric(m, cohort, effMetric);
         if (v == null) continue;
-        const isProbe = m.family === 'probe' || m.family === 'cf';
-        const idx = isProbe ? 3 : m.branch_family === 'Gated fusion' ? 0 : m.branch_family === 'Sequence' ? 1 : 2;
+        const idx = bucketIdx.get(classifyBucket(m));
+        if (idx == null) continue;
         buckets[idx].items.push({
           id: `study:${m.cap}:${m.model}`,
           title: m.label,
@@ -110,10 +214,18 @@ export function SingleStageView({
       }
 
       if (includeTwoStage) {
+        const tsIdx = bucketIdx.get(twoStageLabel)!;
         for (const c of twoStageFtv) {
-          const v = effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? (cohort === 'nact' ? c.overfit_gap_nact : c.overfit_gap_cv) : (c[`${cohort}_${effMetric}` as keyof TwoStageCell] as number);
+          const v =
+            effMetric === 'pcr_AUC'
+              ? c.cv_pcr_AUC
+              : effMetric === 'overfit_gap'
+              ? cohort === 'nact'
+                ? c.overfit_gap_nact
+                : c.overfit_gap_cv
+              : (c[`${cohort}_${effMetric}` as keyof TwoStageCell] as number);
           if (v == null || Number.isNaN(v)) continue;
-          buckets[4].items.push({
+          buckets[tsIdx].items.push({
             id: makeCellPin(encoder, c.cell),
             title: `${encName} · ${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
             val: v,
@@ -135,15 +247,23 @@ export function SingleStageView({
         const pts = b.items.map((it) => {
           const isPinned = pinned.includes(it.id);
           return {
-            value: [bi + hashU(it.id) * 0.36, it.val],
+            value: [bi + hashU(it.id) * 0.34, it.val],
             itemId: it.id,
             title: it.title,
             sub: it.sub,
             symbolSize: isPinned ? 11 : 6,
-            itemStyle: isPinned ? { color: b.color, borderColor: pal.ink, borderWidth: 2 } : { color: hexToRgba(b.color, 0.62) },
+            itemStyle: isPinned
+              ? { color: b.color, borderColor: pal.ink, borderWidth: 2 }
+              : { color: hexToRgba(b.color, 0.65) },
           };
         });
-        series.push({ name: b.label.replace('\n', ' '), type: 'scatter', data: pts, z: 3 });
+        series.push({
+          name: b.label.replace('\n', ' '),
+          type: 'scatter',
+          itemStyle: { color: b.color },
+          data: pts,
+          z: 3,
+        });
         if (b.items.length > 0) {
           const st = statsOf(b.items.map((x) => x.val));
           summaryData.push([bi, st.q25, st.median, st.q75]);
@@ -164,7 +284,7 @@ export function SingleStageView({
             type: 'group',
             children: [
               { type: 'line', shape: { x1: q25[0], y1: q25[1], x2: q75[0], y2: q75[1] }, style: { stroke: pal.ink, lineWidth: 2.3 } },
-              { type: 'line', shape: { x1: med[0] - 12, y1: med[1], x2: med[0] + 12, y2: med[1] }, style: { stroke: pal.ink, lineWidth: 3 } },
+              { type: 'line', shape: { x1: med[0] - 11, y1: med[1], x2: med[0] + 11, y2: med[1] }, style: { stroke: pal.ink, lineWidth: 3 } },
             ],
           };
         },
@@ -183,67 +303,93 @@ export function SingleStageView({
             return `<b>${p.data.title}</b><br/>${cohLabel} ${mInfo.short}: <b>${mInfo.fmt(p.data.value[1])}</b><br/>${p.data.sub}<br/>Click to pin`;
           },
         },
-        grid: { left: 58, right: 24, top: 24, bottom: 64 },
+        grid: { left: 58, right: 24, top: 40, bottom: 72 },
         xAxis: {
           type: 'value',
           min: -0.5,
           max: buckets.length - 0.5,
-          interval: 1,
-          axisLabel: { color: pal.ink, fontSize: 11, formatter: (v: number) => (Number.isInteger(v) && buckets[v] ? buckets[v].label : '') },
+          interval: 0.5,
+          axisTick: { show: false },
+          axisLabel: {
+            color: pal.ink,
+            fontSize: 10.5,
+            formatter: (v: number) =>
+              Math.abs(v - Math.round(v)) < 1e-6 && buckets[Math.round(v)] ? buckets[Math.round(v)].label : '',
+          },
           axisLine: { lineStyle: { color: pal.axis } },
           splitLine: { show: false },
         },
         yAxis: {
           type: 'value',
           name: `${cohLabel} ${mInfo.short}`,
+          nameLocation: 'middle',
+          nameGap: 44,
           scale: true,
           axisLabel: { color: pal.ink2 },
+          axisLine: { onZero: false, lineStyle: { color: pal.axis } },
           splitLine: { lineStyle: { color: pal.grid } },
         },
         series,
       };
     }
 
-    // Scatter: CV vs External or log_params
+    // Scatter: CV vs External or log_params (with exact series-color parity!)
     const isParams = plotKind === 'params';
-    const groups: Record<string, { color: string; pts: Record<string, unknown>[] }> = {
-      'Single-Stage Gated': { color: pal.blue, pts: [] },
-      'Single-Stage Sequence': { color: pal.green, pts: [] },
-      'End-to-End Contrastive': { color: pal.orangeDark, pts: [] },
-      'Frozen + Convex Probe': { color: pal.purple, pts: [] },
-    };
-    const twoStageLabel = `Two-Stage ${encName} (+FTV)`;
-    if (includeTwoStage) groups[twoStageLabel] = { color: pal.orange, pts: [] };
+    const groups = new Map<string, { color: string; pts: Record<string, unknown>[] }>(
+      bucketDefs.map((b) => [b.label.replace('\n', ' '), { color: b.color, pts: [] }])
+    );
 
     for (const m of filtered) {
-      const isProbe = m.family === 'probe' || m.family === 'cf';
       const x = isParams ? (m.n_params ? Math.log10(Math.max(1, m.n_params)) : null) : getStudyMetric(m, 'cv', effMetric);
       const y = getStudyMetric(m, isParams ? cohort : 'nact', effMetric);
       if (x == null || y == null) continue;
-      const gName = isProbe ? 'Frozen + Convex Probe' : m.branch_family === 'Gated fusion' ? 'Single-Stage Gated' : m.branch_family === 'Sequence' ? 'Single-Stage Sequence' : 'End-to-End Contrastive';
+      const gName = classifyBucket(m).replace('\n', ' ');
+      const grp = groups.get(gName);
+      if (!grp) continue;
       const id = `study:${m.cap}:${m.model}`;
-      groups[gName].pts.push({
+      const isPinned = pinned.includes(id);
+      grp.pts.push({
         value: [x, y],
         itemId: id,
         title: m.label,
         sub: `Params: ${fmtParams(m.n_params)} · CV Uno: ${METRIC_INFO.Uno.fmt(m.cv_Uno)} · NACT Uno: ${METRIC_INFO.Uno.fmt(m.nact_Uno)}`,
-        symbolSize: pinned.includes(id) ? 11 : 6.5,
-        itemStyle: { color: hexToRgba(familyColor(m.branch_family, isProbe), 0.72) },
+        symbolSize: isPinned ? 11 : 6.5,
+        itemStyle: isPinned
+          ? { color: grp.color, borderColor: pal.ink, borderWidth: 2 }
+          : { color: hexToRgba(grp.color, 0.72) },
       });
     }
 
     if (includeTwoStage) {
+      const grp = groups.get(twoStageLabel.replace('\n', ' '))!;
       for (const c of twoStageFtv) {
-        const x = isParams ? Math.log10(Math.max(1, c.n_params)) : (effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? c.overfit_gap_cv : (c[`cv_${effMetric}` as keyof TwoStageCell] as number));
-        const y = effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? (cohort === 'nact' ? c.overfit_gap_nact : c.overfit_gap_cv) : (c[`${isParams ? cohort : 'nact'}_${effMetric}` as keyof TwoStageCell] as number);
+        const x = isParams
+          ? Math.log10(Math.max(1, c.n_params))
+          : effMetric === 'pcr_AUC'
+          ? c.cv_pcr_AUC
+          : effMetric === 'overfit_gap'
+          ? c.overfit_gap_cv
+          : (c[`cv_${effMetric}` as keyof TwoStageCell] as number);
+        const y =
+          effMetric === 'pcr_AUC'
+            ? c.cv_pcr_AUC
+            : effMetric === 'overfit_gap'
+            ? cohort === 'nact'
+              ? c.overfit_gap_nact
+              : c.overfit_gap_cv
+            : (c[`${isParams ? cohort : 'nact'}_${effMetric}` as keyof TwoStageCell] as number);
         if (x == null || y == null || Number.isNaN(x) || Number.isNaN(y)) continue;
         const pinId = makeCellPin(encoder, c.cell);
-        groups[twoStageLabel].pts.push({
+        const isPinned = pinned.includes(pinId);
+        grp.pts.push({
           value: [x, y],
           itemId: pinId,
           title: `${encName} · ${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
           sub: `Params: ${fmtParams(c.n_params)} · CV Uno: ${c.cv_Uno.toFixed(3)} · NACT Uno: ${c.nact_Uno.toFixed(3)}`,
-          symbolSize: pinned.includes(pinId) ? 11 : 6.5,
+          symbolSize: isPinned ? 11 : 6.5,
+          itemStyle: isPinned
+            ? { color: grp.color, borderColor: pal.ink, borderWidth: 2 }
+            : { color: hexToRgba(grp.color, 0.65) },
         });
       }
     }
@@ -258,8 +404,8 @@ export function SingleStageView({
         formatter: (p: { data?: { title?: string; sub?: string } }) =>
           p.data?.title ? `<b>${p.data.title}</b><br/>${p.data.sub}<br/>Click to pin` : '',
       },
-      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 11 } },
-      grid: { left: 58, right: 24, top: 44, bottom: 50 },
+      legend: { top: 0, left: 0, right: 62, textStyle: { color: pal.ink2, fontSize: 10.8 } },
+      grid: { left: 58, right: 24, top: 62, bottom: 50 },
       xAxis: {
         type: 'value',
         name: isParams ? 'Trainable weights (log₁₀)' : `Internal I-SPY 1 CV (${mInfo.short})`,
@@ -276,14 +422,14 @@ export function SingleStageView({
         axisLabel: { color: pal.ink2 },
         splitLine: { lineStyle: { color: pal.grid } },
       },
-      series: Object.entries(groups).map(([name, g]) => ({
+      series: Array.from(groups.entries()).map(([name, g]) => ({
         name,
         type: 'scatter',
         itemStyle: { color: g.color },
         data: g.pts,
       })),
     };
-  }, [filtered, twoStageFtv, includeTwoStage, plotKind, cohort, effMetric, mInfo, pal, pinned, cohLabel, encoder, encName]);
+  }, [models, filtered, twoStageFtv, includeTwoStage, plotKind, cohort, effMetric, mInfo, pal, pinned, cohLabel, encoder, encName]);
 
   const tableRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -310,70 +456,73 @@ export function SingleStageView({
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">Single-Stage Neural vs. Frozen Probes vs. Two-Stage Clean</h3>
+            <h3 className="card-title">Single-Stage Neural vs. Contrastive Convex (#200/#211) vs. Two-Stage MLP</h3>
             <p className="card-sub">
-              Compare every single-stage baseline (Gated fusion, Sequence LSTM/GRU/T-LSTM/GRU-D, End-to-End Contrastive) and frozen linear/convex readout directly against the Two-Stage study. Click any point to pin.
+              Contrastive + Convex Stage-2 (#200/#211) is separated cleanly from Frozen Gated/Sequence probes and PCA-8 Control. Switch to <strong>Stage-2 Loss Ablation</strong> for exact apples-to-apples Contrastive vs PCA-8 comparisons.
             </p>
           </div>
           <div className="seg-group">
             <button type="button" className={`seg-btn ${plotKind === 'family' ? 'active' : ''}`} onClick={() => setPlotKind('family')}>Paradigm Strips</button>
+            <button type="button" className={`seg-btn ${plotKind === 'stage2_loss' ? 'active' : ''}`} onClick={() => setPlotKind('stage2_loss')}>Stage-2 Loss (CF vs PCA)</button>
             <button type="button" className={`seg-btn ${plotKind === 'cv_vs_nact' ? 'active' : ''}`} onClick={() => setPlotKind('cv_vs_nact')}>CV vs External</button>
             <button type="button" className={`seg-btn ${plotKind === 'params' ? 'active' : ''}`} onClick={() => setPlotKind('params')}>Params vs Score</button>
           </div>
         </div>
 
-        <div className="controls-row">
-          <div className="control-group">
-            <span className="control-label">Weight Cap:</span>
-            <div className="seg-group">
-              <button type="button" className={`seg-btn ${cap === '10k' ? 'active' : ''}`} onClick={() => setCap('10k')}>≤ 10k pass</button>
-              <button type="button" className={`seg-btn ${cap === '1k' ? 'active' : ''}`} onClick={() => setCap('1k')}>≤ 1k pass</button>
+        {plotKind !== 'stage2_loss' && (
+          <div className="controls-row">
+            <div className="control-group">
+              <span className="control-label">Weight Cap:</span>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${cap === '10k' ? 'active' : ''}`} onClick={() => setCap('10k')}>≤ 10k pass</button>
+                <button type="button" className={`seg-btn ${cap === '1k' ? 'active' : ''}`} onClick={() => setCap('1k')}>≤ 1k pass</button>
+              </div>
             </div>
-          </div>
-          <div className="control-group">
-            <span className="control-label">Readout:</span>
-            <div className="seg-group">
-              <button type="button" className={`seg-btn ${readoutFilter === 'all' ? 'active' : ''}`} onClick={() => setReadoutFilter('all')}>All</button>
-              <button type="button" className={`seg-btn ${readoutFilter === 'neural' ? 'active' : ''}`} onClick={() => setReadoutFilter('neural')}>Single-Stage Neural</button>
-              <button type="button" className={`seg-btn ${readoutFilter === 'probe' ? 'active' : ''}`} onClick={() => setReadoutFilter('probe')}>Frozen + Probe</button>
+            <div className="control-group">
+              <span className="control-label">Readout:</span>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${readoutFilter === 'all' ? 'active' : ''}`} onClick={() => setReadoutFilter('all')}>All</button>
+                <button type="button" className={`seg-btn ${readoutFilter === 'neural' ? 'active' : ''}`} onClick={() => setReadoutFilter('neural')}>Single-Stage Neural</button>
+                <button type="button" className={`seg-btn ${readoutFilter === 'probe' ? 'active' : ''}`} onClick={() => setReadoutFilter('probe')}>Frozen + Convex S2</button>
+              </div>
             </div>
-          </div>
-          <div className="control-group">
-            <span className="control-label">Branch Family:</span>
-            <div className="chip-wrap">
-              {['Gated fusion', 'Sequence', 'Contrastive'].map((f) => {
-                const on = familyFilter.includes(f);
-                return (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`chip ${on ? 'on' : ''}`}
-                    onClick={() => {
-                      const next = on ? familyFilter.filter((x) => x !== f) : [...familyFilter, f];
-                      if (next.length) setFamilyFilter(next);
-                    }}
-                  >
-                    {f}
-                  </button>
-                );
-              })}
+            <div className="control-group">
+              <span className="control-label">Branch Family:</span>
+              <div className="chip-wrap">
+                {['Gated fusion', 'Sequence', 'Contrastive'].map((f) => {
+                  const on = familyFilter.includes(f);
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      className={`chip ${on ? 'on' : ''}`}
+                      onClick={() => {
+                        const next = on ? familyFilter.filter((x) => x !== f) : [...familyFilter, f];
+                        if (next.length) setFamilyFilter(next);
+                      }}
+                    >
+                      {f}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+            <label className="control-group" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={includeTwoStage} onChange={(e) => setIncludeTwoStage(e.target.checked)} />
+              <span className="control-label">Overlay Two-Stage MLP ({encName} +FTV)</span>
+            </label>
           </div>
-          <label className="control-group" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={includeTwoStage} onChange={(e) => setIncludeTwoStage(e.target.checked)} />
-            <span className="control-label">Overlay Two-Stage ({encName} +FTV)</span>
-          </label>
-        </div>
+        )}
 
         <EChart
           option={chartOption}
-          height={420}
+          height={440}
           dark={dark}
           onPointClick={(p: unknown) => {
             const id = (p as { data?: { itemId?: string } })?.data?.itemId;
             if (id) togglePin(id);
           }}
-          exportName={`midl-single-vs-two-stage-${encoder}-${cap}-${cohort}-${effMetric}`}
+          exportName={`midl-single-vs-two-stage-${plotKind}-${cap}-${cohort}-${effMetric}`}
         />
       </div>
 
@@ -381,14 +530,14 @@ export function SingleStageView({
         <div className="card-head">
           <div>
             <h3 className="card-title">Earlier Study Models ({tableRows.length} · cap ≤ {cap})</h3>
-            <p className="card-sub">Pin any single-stage or linear-probe baseline to compare apples-to-apples against Two-Stage models in the Paper Curation tab.</p>
+            <p className="card-sub">Pin any single-stage or contrastive convex model to compare apples-to-apples in Paper Curation.</p>
           </div>
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search LSTM, GRU, Gated, MTLR, S-PMF…"
-            style={{ width: 260 }}
+            placeholder="Search CF-A-MR, MTLR, S-PMF, LSTM, Gated…"
+            style={{ width: 270 }}
           />
         </div>
         <div className="table-wrap" style={{ maxHeight: 400, overflowY: 'auto' }}>

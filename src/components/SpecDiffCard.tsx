@@ -69,23 +69,50 @@ export function cellToUnified(c: TwoStageCell, manifest: Manifest, encoder: Enco
 export function refToUnified(r: ReferenceModel): UnifiedModelRow {
   const isE2e = r.id === 'ref:e2e';
   const isPca = r.id === 'ref:pca_lin';
+  const isCfRidge = r.id === 'ref:cf_ridge';
+  const isCfMtlr = r.id === 'ref:cf_mtlr';
+  const isCf = isCfRidge || isCfMtlr;
   return {
     id: r.id,
     kind: 'reference',
     title: r.label,
     rawId: r.raw_key,
-    encoder: isE2e || isPca ? 'MedDINOv3' : 'None',
-    pipeline: isE2e ? 'Single-Stage End-to-End Neural' : isPca ? 'Two-Stage Frozen + Linear Cox' : 'Non-parametric Reference',
-    stage1: isE2e ? 'None (end-to-end 768D scans)' : isPca ? 'Untrained PCA-8 (0 weights)' : 'None',
+    encoder: isE2e || isPca || isCf ? 'MedDINOv3' : 'None',
+    pipeline: isE2e
+      ? 'Single-Stage End-to-End Neural'
+      : isCfMtlr
+      ? 'Two-Stage Frozen + Discrete-Time MTLR'
+      : isPca || isCfRidge
+      ? 'Two-Stage Frozen + Linear Ridge Cox'
+      : 'Non-parametric Reference',
+    stage1: isE2e
+      ? 'None (end-to-end 768D scans)'
+      : isPca
+      ? 'Untrained PCA-8 (0 weights)'
+      : isCf
+      ? 'Axis + Margin Ranking (frozen, unlabeled)'
+      : 'None',
     inputs: isE2e
       ? 'Raw 768D z₀ + (z_last−z₀) + FTV + Clin (9D)'
-      : isPca
-      ? 'PCA-8 speed, ρ₁ (2D) + FTV + Clin (9D)'
+      : isPca || isCf
+      ? 'Stage-1 trajectory features + FTV + Clin (9D)'
       : 'Event times only',
-    ftv: isE2e || isPca ? 'Included (in 9D clin)' : 'None',
-    fusion: isE2e ? 'Visit + Modality Gated' : isPca ? 'Direct linear concat' : 'None',
-    objective: isE2e ? 'Survival only (Cox)' : isPca ? 'Survival only (Ridge Cox)' : 'Kaplan-Meier',
-    arch: isE2e ? 'End-to-end gated trunk (≤10k)' : isPca ? 'Exact Newton Ridge Cox (11 wts)' : '0 weights',
+    ftv: isE2e || isPca || isCf ? 'Included (in 9D clin)' : 'None',
+    fusion: isE2e ? 'Visit + Modality Gated' : isPca || isCf ? 'Direct linear concat' : 'None',
+    objective: isE2e
+      ? 'Survival only (Cox)'
+      : isCfMtlr
+      ? 'Survival only (MTLR discrete-time)'
+      : isPca || isCfRidge
+      ? 'Survival only (Ridge Cox)'
+      : 'Kaplan-Meier',
+    arch: isE2e
+      ? 'End-to-end gated trunk (≤10k)'
+      : isCfMtlr
+      ? 'Convex MTLR on frozen Stage-1'
+      : isPca || isCfRidge
+      ? 'Exact Newton Ridge Cox'
+      : '0 weights',
     n_params: r.n_params ?? (isPca ? 11 : null),
     nact_Uno: r.nact_Uno ?? null,
     nact_C: r.nact_C ?? null,
