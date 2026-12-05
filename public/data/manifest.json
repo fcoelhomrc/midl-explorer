@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "two_stage_cells": 504,
+  "study_models_10k": 531,
+  "study_models_1k": 210,
+  "repro": {
+    "stage1_freeze_commit": "76d2cae3a9517a817fe6b58b5b45b8b8645bcc65",
+    "stage1_max_abs_diff": 0.0,
+    "stage2_freeze_commit": "9c402fbcb328baedfc74115f01c2279f31613e33",
+    "stage2_n_cells": 504,
+    "stage2_max_abs_diff": 0.0
+  },
+  "km_ref": {
+    "ispy1_cv_ibs_mean": 0.12232,
+    "ispy1_cv_ibs_sd": 0.00626,
+    "nact_ibs_mean": 0.1245,
+    "nact_ibs_sd": 6e-05
+  },
+  "references": [
+    {
+      "id": "ref:pca_lin",
+      "raw_key": "cf:CF-CTRL",
+      "label": "PCA + Linear Survival Control",
+      "nact_Uno": 0.6816,
+      "nact_Uno_sd": 0.0281,
+      "nact_C": 0.6975,
+      "nact_C_sd": 0.0237,
+      "nact_IBS": 0.1148,
+      "nact_IBS_sd": 0.0024,
+      "nact_iAUC": 0.7217,
+      "ispy1_cv_Uno": 0.6629,
+      "ispy1_cv_Uno_sd": 0.0842,
+      "ispy1_cv_C": 0.6667,
+      "ispy1_cv_C_sd": 0.0785,
+      "ispy1_cv_IBS": 0.1177,
+      "ispy1_cv_IBS_sd": 0.0068,
+      "ispy1_cv_iAUC": 0.6933,
+      "n_params": 11
+    },
+    {
+      "id": "ref:e2e",
+      "raw_key": "d10k:D-SURV-AUG",
+      "label": "Single-Stage Neural Baseline",
+      "nact_Uno": 0.618,
+      "nact_Uno_sd": 0.0839,
+      "nact_C": 0.6125,
+      "nact_C_sd": 0.0831,
+      "nact_IBS": 0.121,
+      "nact_IBS_sd": 0.0118,
+      "nact_iAUC": 0.6389,
+      "ispy1_cv_Uno": 0.6109,
+      "ispy1_cv_Uno_sd": 0.0845,
+      "ispy1_cv_C": 0.6201,
+      "ispy1_cv_C_sd": 0.0853,
+      "ispy1_cv_IBS": 0.1253,
+      "ispy1_cv_IBS_sd": 0.0227,
+      "ispy1_cv_iAUC": 0.6374,
+      "n_params": 3262
+    },
+    {
+      "id": "ref:km",
+      "raw_key": "reference:KM",
+      "label": "Kaplan-Meier (no covariates)"
+    }
+  ],
+  "spotlight": {
+    "top_cv": {
+      "cell": "S1-P-MR__first_ftv__gated__W73",
+      "label": "CV-Selected Winner (leak-free)",
+      "km_key": "top_cv",
+      "cv_Uno": 0.6687,
+      "nact_Uno": 0.6444,
+      "n_params": 841
+    },
+    "lead": {
+      "cell": "S1-H-MR__first_ftv__concat__W37",
+      "label": "Two-Stage Contrastive + pCR (Lead)",
+      "km_key": "top_sep",
+      "cv_Uno": 0.6395,
+      "nact_Uno": 0.6933,
+      "n_params": 2561
+    },
+    "peak": {
+      "cell": "S1-L-RNC__speed_ftv__concat__DWA",
+      "label": "Two-Stage Dynamic MTL (Peak External)",
+      "km_key": "top_mtl",
+      "cv_Uno": 0.6436,
+      "nact_Uno": 0.7054,
+      "n_params": 54561
+    },
+    "no_ftv": {
+      "cell": "S1-H-MR__dir__concat__EQ",
+      "label": "Two-Stage Without Tumour Volume",
+      "km_key": "best_no_ftv"
+    }
+  },
+  "axes": {
+    "branch": {
+      "S1-H-MR": {
+        "name": "Separate Time Head + Order Ranking",
+        "short": "Sep Head + Order",
+        "geom": "Separate head",
+        "loss": "Order ranking",
+        "trained": true
+      },
+      "S1-H-RNC": {
+        "name": "Separate Time Head + Time-Distance",
+        "short": "Sep Head + Dist",
+        "geom": "Separate head",
+        "loss": "Time-distance",
+        "trained": true
+      },
+      "S1-L-MR": {
+        "name": "Radial Log-Norm + Order Ranking",
+        "short": "Log-Norm + Order",
+        "geom": "Radial log-norm",
+        "loss": "Order ranking",
+        "trained": true
+      },
+      "S1-L-RNC": {
+        "name": "Radial Log-Norm + Time-Distance",
+        "short": "Log-Norm + Dist",
+        "geom": "Radial log-norm",
+        "loss": "Time-distance",
+        "trained": true
+      },
+      "S1-P-MR": {
+        "name": "Radial Norm + Order Ranking",
+        "short": "Norm + Order",
+        "geom": "Radial norm",
+        "loss": "Order ranking",
+        "trained": true
+      },
+      "S1-P-RNC": {
+        "name": "Radial Norm + Time-Distance",
+        "short": "Norm + Dist",
+        "geom": "Radial norm",
+        "loss": "Time-distance",
+        "trained": true
+      },
+      "S1-PCA": {
+        "name": "Untrained PCA-8 (Control)",
+        "short": "PCA-8 Control",
+        "geom": "PCA-8 control",
+        "loss": "None",
+        "trained": false
+      }
+    },
+    "aligned": {
+      "speed": {
+        "name": "Speed only (1D)",
+        "short": "Speed (1D)",
+        "dim": 1
+      },
+      "first": {
+        "name": "Speed + baseline score (2D)",
+        "short": "Speed + \u03c1\u2081 (2D)",
+        "dim": 2
+      },
+      "dir": {
+        "name": "Speed + baseline + direction (10D)",
+        "short": "Full 10D",
+        "dim": 10
+      }
+    },
+    "fusion": {
+      "concat": {
+        "name": "Concatenate",
+        "short": "Concat"
+      },
+      "gated": {
+        "name": "Gated fusion",
+        "short": "Gated"
+      }
+    },
+    "mtl": {
+      "SURV": {
+        "name": "Survival only",
+        "short": "Surv only",
+        "has_pcr": false
+      },
+      "EQ": {
+        "name": "Equal (1:1)",
+        "short": "Equal 1:1",
+        "has_pcr": true
+      },
+      "W73": {
+        "name": "Survival-heavy (0.7/0.3)",
+        "short": "Surv 0.7/0.3",
+        "has_pcr": true
+      },
+      "W37": {
+        "name": "pCR-heavy (0.3/0.7)",
+        "short": "pCR 0.3/0.7",
+        "has_pcr": true
+      },
+      "UW": {
+        "name": "Uncertainty weighting",
+        "short": "UW",
+        "has_pcr": true
+      },
+      "DWA": {
+        "name": "Dynamic weighting",
+        "short": "DWA",
+        "has_pcr": true
+      }
+    },
+    "scale": {
+      "tiny": {
+        "name": "Tiny (\u2264100)",
+        "short": "Tiny",
+        "order": 0
+      },
+      "small": {
+        "name": "Small (101\u2013500)",
+        "short": "Small",
+        "order": 1
+      },
+      "medium": {
+        "name": "Medium (501\u20132k)",
+        "short": "Medium",
+        "order": 2
+      },
+      "large": {
+        "name": "Large (2k\u201310k)",
+        "short": "Large",
+        "order": 3
+      },
+      "huge": {
+        "name": "Huge (10k\u2013100k)",
+        "short": "Huge",
+        "order": 4
+      }
+    }
+  }
+}

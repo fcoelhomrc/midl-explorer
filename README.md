@@ -1,0 +1,28 @@
+# MIDL Results Explorer
+
+Interactive, static GitHub Pages results explorer for longitudinal breast DCE-MRI recurrence-free survival modelling.
+
+Built to curate a coherent, parsimonious paper narrative—making it easy to slice ablations, compare Two-Stage Contrastive pipelines against Single-Stage Neural and Frozen-Branch Linear Probe baselines, verify apples-to-apples specs, and export figures/tables.
+
+## Views
+
+- **Plot Workbench**: Modular plot builder (Flexible XY / Distribution, Paired Controlled Ablations, Internal CV vs. External Selection Honesty, and Parameter Capacity Curves) with axis-lock filters and baseline overlays.
+- **Clinical & Mechanism**: Kaplan–Meier risk splits, 3-year Decision Curve Analysis, 25-fold held-out permutation feature importance, per-branch unsupervised Stage-1 embedding maps (t-SNE / PCA), and expandable SVG architecture diagrams.
+- **Single-Stage & Probes**: Lazy-loaded comparison of all earlier end-to-end neural families (Gated fusion, Sequence LSTM/GRU/T-LSTM/GRU-D, Contrastive neural) and frozen-branch convex/discrete-time probes across `≤10k` and `≤1k` weight caps.
+- **Paper Curation**: Apples-to-apples spec diff across pinned models, 1–5y time-dependent AUC overlay, Copy Markdown/LaTeX tables, and an automated Axis Necessity Scorecard.
+
+## Updating data from `midl-paper`
+
+```bash
+python3 scripts/sync_data.py /path/to/midl-hub/docs/mtl
+```
+
+All exported data under `public/data/` is partitioned (~738 KB total uncompressed, ~160 KB gzipped) and loaded lazily per view.
+
+## Local development
+
+```bash
+npm install
+npm run dev
+npm run build
+```

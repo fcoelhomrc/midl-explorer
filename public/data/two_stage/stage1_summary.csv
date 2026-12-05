@@ -1,0 +1,8 @@
+branch,label,trial,score,score_sd,direction,spectral,tau,lam_r,lam_s,mr_form,mr_m,tau_r,lr,wd,n_params
+S1-P-MR,Polar r + Margin Ranking,S1-P-MR-r02-t21,-3.0543,0.19113,supcon,barlow,0.5,1.58889,0.0942,logistic,0.01639,,0.03,2e-05,6155
+S1-P-RNC,Polar r + Rank-N-Contrast,S1-P-RNC-r03-t11,-3.09414,0.16837,prototype,vicreg,0.27723,1.43609,0.0759,,,0.43301,0.00251,0.0,6155
+S1-L-MR,Polar log r + Margin Ranking,S1-L-MR-r03-t20,-3.09226,0.18325,infonce,vicreg,0.09229,1.55378,0.02885,logistic,0.0457,,0.00056,3e-05,6155
+S1-L-RNC,Polar log r + Rank-N-Contrast,S1-L-RNC-r02-t14,-3.0885,0.18686,dcl,none,0.25987,2.01093,0.08657,,,0.48716,0.00485,0.00014,6155
+S1-H-MR,Separate head + Margin Ranking,S1-H-MR-r03-t16,-3.08824,0.18116,infonce,vicreg,0.05042,4.74652,0.14529,hinge,0.06466,,0.0001,0.0,6924
+S1-H-RNC,Separate head + Rank-N-Contrast,S1-H-RNC-r03-t20,-3.08636,0.21582,supcon,barlow,0.05595,1.26326,0.06427,,,0.07298,0.0001,0.0,6924
+S1-PCA,Untrained PCA-8 control,S1-PCA-deterministic,,,,,,,,,,,,,0
