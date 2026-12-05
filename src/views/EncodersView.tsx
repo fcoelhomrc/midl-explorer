@@ -44,9 +44,9 @@ export function EncodersView({ cohort, activeEncoder, onInspectEncoder, dark }: 
       xAxis: { type: 'category', data: names, axisLabel: { color: pal.ink, fontSize: 11.5 }, axisLine: { lineStyle: { color: pal.axis } } },
       yAxis: { type: 'value', name: `${cohLbl} Uno's C`, nameLocation: 'middle', nameGap: 42, min: 0.5, max: 0.74, axisLabel: { color: pal.ink2 }, splitLine: { lineStyle: { color: pal.grid } } },
       series: [
-        { name: '+FTV (all 252)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.orange, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].ftv_all.Uno)) },
-        { name: 'No-FTV Trained (216)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.blue, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].noftv_trained.Uno)) },
-        { name: 'No-FTV PCA-8 (36)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.muted, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].noftv_pca.Uno)) },
+        { name: '+Volume (252)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.orange, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].ftv_all.Uno)) },
+        { name: 'No Volume · Contrastive (216)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.blue, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].noftv_trained.Uno)) },
+        { name: 'No Volume · PCA-8 (36)', type: 'bar', barMaxWidth: 20, itemStyle: { color: pal.muted, borderRadius: [3, 3, 0, 0] }, data: ordered.map((e) => pick(e.cohorts[cohort].noftv_pca.Uno)) },
       ],
     };
   }, [ordered, cohort, statMode, pal, cohLbl]);
@@ -77,16 +77,13 @@ export function EncodersView({ cohort, activeEncoder, onInspectEncoder, dark }: 
     };
   }, [ordered, cohort, aucMode, activeEncoder, pal]);
 
-  if (!bundle) return <div className="empty">Loading 5-encoder summary…</div>;
+  if (!bundle) return <div className="empty">Loading backbones…</div>;
 
   return (
     <div>
       <div className="panel">
         <div className="panel-head">
-          <div>
-            <h2 className="panel-title">5 Vision Backbones · 504 Two-Stage Configurations Each</h2>
-            <p className="panel-sub">Click any row to inspect that backbone in Compare.</p>
-          </div>
+          <h2 className="panel-title">Backbones (5 × 504)</h2>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <div className="seg">
               <button type="button" className={statMode === 'median' ? 'active' : ''} onClick={() => setStatMode('median')}>Median</button>
@@ -95,14 +92,14 @@ export function EncodersView({ cohort, activeEncoder, onInspectEncoder, dark }: 
             <div className="seg">
               <button type="button" className={aucMode === 'cv_selected' ? 'active' : ''} onClick={() => setAucMode('cv_selected')}>AUC: CV#1</button>
               <button type="button" className={aucMode === 'peak' ? 'active' : ''} onClick={() => setAucMode('peak')}>AUC: Peak</button>
-              <button type="button" className={aucMode === 'noftv' ? 'active' : ''} onClick={() => setAucMode('noftv')}>AUC: No-FTV</button>
+              <button type="button" className={aucMode === 'noftv' ? 'active' : ''} onClick={() => setAucMode('noftv')}>AUC: No Volume</button>
             </div>
           </div>
         </div>
 
         <div className="grid-2" style={{ marginBottom: '1.15rem' }}>
-          {perfOption && <EChart option={perfOption} height={330} dark={dark} exportName={`midl-enc-perf-${cohort}-${statMode}`} />}
-          {aucOption && <EChart option={aucOption} height={330} dark={dark} exportName={`midl-enc-auc-${cohort}-${aucMode}`} />}
+          {perfOption && <EChart option={perfOption} height={330} dark={dark} exportName={`midl-backbone-perf-${cohort}-${statMode}`} />}
+          {aucOption && <EChart option={aucOption} height={330} dark={dark} exportName={`midl-backbone-auc-${cohort}-${aucMode}`} />}
         </div>
 
         <div className="table-wrap">
@@ -111,11 +108,11 @@ export function EncodersView({ cohort, activeEncoder, onInspectEncoder, dark }: 
               <tr>
                 <th>Backbone</th>
                 <th>Pretraining Domain</th>
-                <th>+FTV Uno (Med / Peak)</th>
-                <th>No-FTV Trained (Med / Peak)</th>
+                <th>+Volume Uno (Med / Peak)</th>
+                <th>No Volume (Med / Peak)</th>
                 <th>CV-Selected Uno (HR, p)</th>
                 <th>3y NB @ 25%</th>
-                <th>Stage-1 |r| vs ΔFTV</th>
+                <th>Stage-1 |r| vs ΔVolume</th>
               </tr>
             </thead>
             <tbody>

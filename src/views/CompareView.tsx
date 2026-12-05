@@ -8,26 +8,32 @@ import {
   FUSION_LABELS,
   FUSION_SHORT,
   getPointMetric,
+  INPUTS_LABELS,
+  INPUTS_SHORT,
   LONGITUDINAL_LABELS,
   LONGITUDINAL_SHORT,
   MTL_LABELS,
   REGIME_LABELS,
   type ClinicalFusionGroup,
+  type InputsGroup,
   type LongitudinalGroup,
   type ModelPoint,
   type MtlGroup,
   type Regime,
 } from '../data/unified';
-import { fmtParams, getPalette, hexToRgba, METRIC_INFO } from '../theme';
+import { fmtParams, getPalette, hexToRgba, METRIC_INFO, type Palette } from '../theme';
 import { EChart } from '../components/EChart';
+import { PipelineDiagram, type PipelineBlockId } from '../components/PipelineDiagram';
 
-type CompareAxis = 'longitudinal' | 'fusion' | 'mtl' | 'stage2_loss' | 'cv_vs_nact';
-type FtvFilter = 'ftv' | 'noftv' | 'both';
+type CompareAxis = 'longitudinal' | 'inputs' | 'fusion' | 'head' | 'stage2_loss' | 'cv_vs_nact';
+type VolumeFilter = 'volume' | 'novolume' | 'both';
 type RegimeFilter = 'all' | Regime;
 
 interface CompareViewProps {
   manifest: Manifest;
   encoder: EncoderId;
+  dataEncoder: EncoderId;
+  loadingBackbone?: boolean;
   setEncoder: (e: EncoderId) => void;
   cells: TwoStageCell[];
   studyModels: StudyModel[];
@@ -48,6 +54,7 @@ const LOSS_META: { code: string; label: string }[] = [
 ];
 
 const LONG_ORDER: LongitudinalGroup[] = ['gated', 'sequence', 'pca', 'contrastive'];
+const INPUTS_ORDER: InputsGroup[] = ['with_volume', 'without_volume'];
 const FUSION_ORDER: ClinicalFusionGroup[] = ['e2e_neural', 'gated_mlp', 'concat_mlp', 'convex'];
 const MTL_ORDER: MtlGroup[] = ['surv', 'pcr_mtl'];
 const REGIME_ORDER: Regime[] = ['single_stage', 'two_stage_mlp', 'two_stage_convex'];
@@ -61,9 +68,31 @@ function hashUnit(s: string): number {
   return ((h >>> 0) % 1000) / 1000 - 0.5;
 }
 
+function formatHierarchicalTooltip(
+  p: ModelPoint,
+  pal: Palette,
+  metricLines: string[]
+): string {
+  const row = (label: string, value: string) =>
+    `<div><span style="color:${pal.muted}">${label}:</span> ${value}</div>`;
+  return [
+    `<div style="line-height:1.45">`,
+    `<div style="margin-bottom:3px;font-weight:600">${REGIME_LABELS[p.regime]}</div>`,
+    row('Backbone', `<b>${p.backboneName}</b>`),
+    row('Longitudinal MRI', `<b>${LONGITUDINAL_SHORT[p.longitudinal]}</b> · ${p.longitudinalDetail}`),
+    row('Inputs', p.inputsDetail),
+    row('Multimodal Fusion', `<b>${FUSION_SHORT[p.clinicalFusion]}</b> · ${p.fusionDetail}`),
+    row('Prediction Head', `<b>${MTL_LABELS[p.mtl]}</b> · ${p.headDetail}`),
+    `<div style="margin-top:5px;padding-top:4px;border-top:1px solid ${pal.grid}">${metricLines.join('<br/>')}</div>`,
+    `</div>`,
+  ].join('');
+}
+
 export function CompareView({
   manifest,
   encoder,
+  dataEncoder,
+  loadingBackbone = false,
   setEncoder,
   cells,
   studyModels,
@@ -73,7 +102,7 @@ export function CompareView({
   const pal = getPalette(dark);
   const [axis, setAxis] = useState<CompareAxis>('longitudinal');
   const [regimeFilter, setRegimeFilter] = useState<RegimeFilter>('all');
-  const [ftvFilter, setFtvFilter] = useState<FtvFilter>('ftv');
+  const [volumeFilter, setVolumeFilter] = useState<VolumeFilter>('volume');
   const [metric, setMetric] = useState<MetricKey>('Uno');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showRunsTable, setShowRunsTable] = useState(false);
@@ -81,25 +110,48 @@ export function CompareView({
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [copied, setCopied] = useState<'summary' | 'diff' | null>(null);
 
-  // Build unified model space across all 3 paper axes
+  const selectAxis = (next: CompareAxis) => {
+    setAxis(next);
+    if (next === 'inputs') {
+      setVolumeFilter('both');
+    }
+  };
+
+  const handleSelectBlock = (block: PipelineBlockId) => {
+    if (block === 'backbone') {
+      setFiltersOpen((prev) => !prev);
+      return;
+    }
+    selectAxis(block);
+  };
+
+  const activeBlock: PipelineBlockId | null =
+    axis === 'longitudinal'
+      ? 'longitudinal'
+      : axis === 'inputs'
+      ? 'inputs'
+      : axis === 'fusion'
+      ? 'fusion'
+      : axis === 'head' || axis === 'stage2_loss'
+      ? 'head'
+      : null;
+
   const allPoints = useMemo(
-    () => buildUnifiedPoints(cells, studyModels, manifest, encoder, true),
-    [cells, studyModels, manifest, encoder]
+    () => buildUnifiedPoints(cells, studyModels, manifest, dataEncoder, true),
+    [cells, studyModels, manifest, dataEncoder]
   );
 
-  // Active metric info
   const mInfo = METRIC_INFO[metric];
   const cohLabel = cohort === 'nact' ? 'External NACT-Pilot' : 'Internal I-SPY 1 CV';
 
-  // Filter points cleanly
   const points = useMemo(() => {
     return allPoints.filter((p) => {
       if (regimeFilter !== 'all' && p.regime !== regimeFilter) return false;
-      if (ftvFilter === 'ftv' && !p.useFtv) return false;
-      if (ftvFilter === 'noftv' && p.useFtv) return false;
+      if (volumeFilter === 'volume' && !p.useVolume) return false;
+      if (volumeFilter === 'novolume' && p.useVolume) return false;
       return getPointMetric(p, cohort, metric) != null;
     });
-  }, [allPoints, regimeFilter, ftvFilter, cohort, metric]);
+  }, [allPoints, regimeFilter, volumeFilter, cohort, metric]);
 
   const regimeColor = (r: Regime): string =>
     r === 'two_stage_convex' ? pal.teal : r === 'two_stage_mlp' ? pal.orange : pal.blue;
@@ -108,11 +160,15 @@ export function CompareView({
     setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev.slice(-4), id]));
   };
 
+  const splitByVolume = volumeFilter === 'both' && axis !== 'inputs';
+
   // ------------------------- Main Chart Option -------------------------
   const chartOption: EChartsCoreOption = useMemo(() => {
-    // Axis 4: Stage-2 Convex Losses (Contrastive vs PCA-8 Control, apples-to-apples)
+    // Survival Losses comparison (Contrastive vs PCA-8, Direct Readout)
     if (axis === 'stage2_loss') {
-      const cfProbes = allPoints.filter((p) => p.regime === 'two_stage_convex' && (p.longitudinal === 'contrastive' || p.longitudinal === 'pca'));
+      const cfProbes = allPoints.filter(
+        (p) => p.regime === 'two_stage_convex' && (p.longitudinal === 'contrastive' || p.longitudinal === 'pca')
+      );
       const rows = LOSS_META.map((lm) => {
         const sub = cfProbes.filter((p) => p.lossCode === lm.code);
         const ctrl = sub.find((p) => p.rawId.includes('CF-CTRL'));
@@ -140,7 +196,7 @@ export function CompareView({
             const db = r.bestVal! - r.ctrlVal!;
             return [
               `<b>${r.label}</b>`,
-              `PCA-8 Control: <b>${mInfo.fmt(r.ctrlVal)}</b>`,
+              `PCA-8: <b>${mInfo.fmt(r.ctrlVal)}</b>`,
               `Contrastive Median (${r.n} branches): <b>${mInfo.fmt(r.medVal)}</b> (${dm >= 0 ? '+' : ''}${dm.toFixed(3)})`,
               `Contrastive Best: <b>${mInfo.fmt(r.bestVal)}</b> (${db >= 0 ? '+' : ''}${db.toFixed(3)})`,
             ].join('<br/>');
@@ -164,14 +220,14 @@ export function CompareView({
           axisLine: { lineStyle: { color: pal.axis } },
         },
         series: [
-          { name: 'PCA-8 Control', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.muted, borderRadius: 2 }, data: rev.map((r) => Number(r.ctrlVal!.toFixed(4))) },
-          { name: 'Contrastive Median (16 branches)', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.teal, borderRadius: 2 }, data: rev.map((r) => Number(r.medVal!.toFixed(4))) },
+          { name: 'PCA-8', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.muted, borderRadius: 2 }, data: rev.map((r) => Number(r.ctrlVal!.toFixed(4))) },
+          { name: 'Contrastive Median (16)', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.teal, borderRadius: 2 }, data: rev.map((r) => Number(r.medVal!.toFixed(4))) },
           { name: 'Contrastive Best', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.orange, borderRadius: 2 }, data: rev.map((r) => Number(r.bestVal!.toFixed(4))) },
         ],
       };
     }
 
-    // Axis 5: CV vs External scatter (colored cleanly by Regime)
+    // CV vs External scatter
     if (axis === 'cv_vs_nact') {
       const series = REGIME_ORDER.map((r) => {
         const col = regimeColor(r);
@@ -208,13 +264,11 @@ export function CompareView({
           formatter: (par: { data?: { point?: ModelPoint } }) => {
             const p = par.data?.point;
             if (!p) return '';
-            return [
-              `<b>${p.title}</b>`,
-              `${REGIME_LABELS[p.regime]} · ${p.useFtv ? 'With FTV' : 'No FTV'}`,
+            return formatHierarchicalTooltip(p, pal, [
               `I-SPY 1 CV ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, 'cv', metric))}</b>`,
               `External NACT ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, 'nact', metric))}</b>`,
-              `Params: ${fmtParams(p.nParams)} · Click to pin`,
-            ].join('<br/>');
+              `Params: ${fmtParams(p.nParams)}`,
+            ]);
           },
         },
         legend: { top: 0, left: 0, right: 64, textStyle: { color: pal.ink2, fontSize: 11.5 } },
@@ -243,23 +297,29 @@ export function CompareView({
       };
     }
 
-    // Axes 1, 2, 3: Clean grouped strip plots (X = Paper Axis, Color = Stage-2 Regime or FTV)
+    // Grouped strip plots for Longitudinal MRI, Inputs, Multimodal Fusion, Prediction Head
     const cats: { key: string; label: string }[] =
       axis === 'longitudinal'
         ? LONG_ORDER.map((k) => ({ key: k, label: LONGITUDINAL_LABELS[k] }))
+        : axis === 'inputs'
+        ? INPUTS_ORDER.map((k) => ({ key: k, label: INPUTS_LABELS[k] }))
         : axis === 'fusion'
         ? FUSION_ORDER.map((k) => ({ key: k, label: FUSION_LABELS[k] }))
         : MTL_ORDER.map((k) => ({ key: k, label: MTL_LABELS[k] }));
 
     const getCat = (p: ModelPoint): string =>
-      axis === 'longitudinal' ? p.longitudinal : axis === 'fusion' ? p.clinicalFusion : p.mtl;
+      axis === 'longitudinal'
+        ? p.longitudinal
+        : axis === 'inputs'
+        ? p.inputs
+        : axis === 'fusion'
+        ? p.clinicalFusion
+        : p.mtl;
 
-    // Color split: if user selected "Both FTV", color by With/No FTV; otherwise color by Regime
-    const splitByFtv = ftvFilter === 'both';
-    const colorGroups = splitByFtv
+    const colorGroups = splitByVolume
       ? [
-          { key: 'ftv', label: 'With Tumour Volumes (FTV)', color: pal.orange, match: (p: ModelPoint) => p.useFtv },
-          { key: 'noftv', label: 'Without FTV (MRI + Clin only)', color: pal.muted, match: (p: ModelPoint) => !p.useFtv },
+          { key: 'volume', label: 'With Volume', color: pal.orange, match: (p: ModelPoint) => p.useVolume },
+          { key: 'novolume', label: 'Without Volume', color: pal.muted, match: (p: ModelPoint) => !p.useVolume },
         ]
       : REGIME_ORDER.map((r) => ({
           key: r,
@@ -273,7 +333,6 @@ export function CompareView({
 
     colorGroups.forEach((cg) => {
       const sub = points.filter(cg.match);
-      // Only offset horizontally when a category actually contains multiple color groups
       const activePerCat = cats.map((c) => colorGroups.filter((g) => points.some((p) => getCat(p) === c.key && g.match(p))));
       const pts = sub
         .map((p) => {
@@ -304,7 +363,6 @@ export function CompareView({
         z: 3,
       });
 
-      // Median & IQR whisker per (cat, colorGroup)
       cats.forEach((c, xi) => {
         const vals = sub
           .filter((p) => getCat(p) === c.key)
@@ -350,13 +408,10 @@ export function CompareView({
         formatter: (par: { data?: { point?: ModelPoint } }) => {
           const p = par.data?.point;
           if (!p) return '';
-          return [
-            `<b>${p.title}</b>`,
-            `${REGIME_LABELS[p.regime]} · ${p.useFtv ? 'With FTV' : 'No FTV'}`,
+          return formatHierarchicalTooltip(p, pal, [
             `${cohLabel} ${mInfo.short}: <b>${mInfo.fmt(getPointMetric(p, cohort, metric))}</b>`,
-            `NACT Uno: ${METRIC_INFO.Uno.fmt(p.nact_Uno)} · CV Uno: ${METRIC_INFO.Uno.fmt(p.cv_Uno)}`,
-            `Params: ${fmtParams(p.nParams)} · Click to pin for Spec Diff`,
-          ].join('<br/>');
+            `NACT Uno: ${METRIC_INFO.Uno.fmt(p.nact_Uno)} · CV Uno: ${METRIC_INFO.Uno.fmt(p.cv_Uno)} · Params: ${fmtParams(p.nParams)}`,
+          ]);
         },
       },
       legend: {
@@ -394,7 +449,7 @@ export function CompareView({
       },
       series,
     };
-  }, [axis, points, allPoints, ftvFilter, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
+  }, [axis, points, allPoints, splitByVolume, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
 
   // ------------------------- Group Summary Table -------------------------
   const groupSummary = useMemo(() => {
@@ -403,18 +458,20 @@ export function CompareView({
       const axisName =
         axis === 'longitudinal'
           ? LONGITUDINAL_SHORT[p.longitudinal]
+          : axis === 'inputs'
+          ? INPUTS_SHORT[p.inputs]
           : axis === 'fusion'
           ? FUSION_SHORT[p.clinicalFusion]
-          : axis === 'mtl'
+          : axis === 'head'
           ? MTL_LABELS[p.mtl]
           : REGIME_LABELS[p.regime];
-      const subKey = ftvFilter === 'both' ? (p.useFtv ? 'With FTV' : 'No FTV') : REGIME_LABELS[p.regime];
+      const subKey = splitByVolume ? INPUTS_SHORT[p.inputs] : REGIME_LABELS[p.regime];
       const k = `${axisName}||${subKey}`;
       if (!groups.has(k)) {
         groups.set(k, {
           label: axisName,
           regime: subKey,
-          color: ftvFilter === 'both' ? (p.useFtv ? pal.orange : pal.muted) : regimeColor(p.regime),
+          color: splitByVolume ? (p.useVolume ? pal.orange : pal.muted) : regimeColor(p.regime),
           pts: [],
         });
       }
@@ -443,7 +500,7 @@ export function CompareView({
         };
       })
       .sort((a, b) => (mInfo.higherIsBetter ? b.nactMed - a.nactMed : a.nactMed - b.nactMed));
-  }, [points, axis, ftvFilter, metric, mInfo.higherIsBetter, pal]);
+  }, [points, axis, splitByVolume, metric, mInfo.higherIsBetter, pal]);
 
   const pinnedPoints = useMemo(() => {
     const byId = new Map(allPoints.map((p) => [p.id, p]));
@@ -451,7 +508,15 @@ export function CompareView({
   }, [allPoints, pinnedIds]);
 
   const copySummaryMd = () => {
-    const hdr = ['Group', 'Regime / FTV', 'N', `NACT ${mInfo.short} Median [IQR]`, `NACT Best`, `CV-Selected NACT`, `CV ${mInfo.short} Median`];
+    const hdr = [
+      'Group',
+      splitByVolume ? 'Volume' : 'Pipeline',
+      'N',
+      `NACT ${mInfo.short} Median [IQR]`,
+      'NACT Best',
+      'CV-Selected NACT',
+      `CV ${mInfo.short} Median`,
+    ];
     const rows = groupSummary.map((r) => [
       r.label,
       r.regime,
@@ -468,13 +533,14 @@ export function CompareView({
   };
 
   const copyDiffMd = () => {
-    const hdr = ['Model', 'Longitudinal MRI', 'Clinical Fusion / S2', 'MTL', 'FTV', 'Params', 'NACT Uno', 'CV Uno', 'NACT IBS', 'CV pCR'];
+    const hdr = ['Model', 'Backbone', 'Longitudinal MRI', 'Inputs', 'Multimodal Fusion', 'Prediction Head', 'Params', 'NACT Uno', 'CV Uno', 'NACT IBS', 'CV pCR'];
     const rows = pinnedPoints.map((p) => [
-      p.title,
-      LONGITUDINAL_SHORT[p.longitudinal],
-      FUSION_SHORT[p.clinicalFusion],
-      MTL_LABELS[p.mtl],
-      p.useFtv ? 'Yes' : 'No',
+      p.shortName,
+      p.backboneName,
+      `${LONGITUDINAL_SHORT[p.longitudinal]} · ${p.longitudinalDetail}`,
+      p.inputsDetail,
+      `${FUSION_SHORT[p.clinicalFusion]} · ${p.fusionDetail}`,
+      `${MTL_LABELS[p.mtl]} · ${p.headDetail}`,
       fmtParams(p.nParams),
       METRIC_INFO.Uno.fmt(p.nact_Uno),
       METRIC_INFO.Uno.fmt(p.cv_Uno),
@@ -490,7 +556,19 @@ export function CompareView({
   const sortedRuns = useMemo(() => {
     const q = search.trim().toLowerCase();
     return points
-      .filter((p) => !q || p.title.toLowerCase().includes(q) || p.rawId.toLowerCase().includes(q) || p.stage2Label.toLowerCase().includes(q))
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.backboneName.toLowerCase().includes(q) ||
+          p.longitudinalDetail.toLowerCase().includes(q) ||
+          LONGITUDINAL_SHORT[p.longitudinal].toLowerCase().includes(q) ||
+          p.inputsDetail.toLowerCase().includes(q) ||
+          p.fusionDetail.toLowerCase().includes(q) ||
+          p.headDetail.toLowerCase().includes(q) ||
+          p.shortName.toLowerCase().includes(q) ||
+          p.rawId.toLowerCase().includes(q)
+        );
+      })
       .sort((a, b) => {
         const va = getPointMetric(a, cohort, metric) ?? (mInfo.higherIsBetter ? -999 : 999);
         const vb = getPointMetric(b, cohort, metric) ?? (mInfo.higherIsBetter ? -999 : 999);
@@ -498,27 +576,35 @@ export function CompareView({
       });
   }, [points, search, cohort, metric, mInfo.higherIsBetter]);
 
-  const encName = manifest.encoders.specs[encoder]?.name ?? encoder;
+  const backboneName = manifest.encoders.specs[encoder]?.name ?? encoder;
 
   return (
     <div>
-      {/* Main Unified 3-Axis Chart Panel */}
+      <PipelineDiagram
+        activeBlock={activeBlock}
+        backboneName={backboneName}
+        onSelectBlock={handleSelectBlock}
+      />
+
       <div className="panel">
         <div className="toolbar">
           <div className="seg" role="tablist" aria-label="Comparison axis">
-            <button type="button" className={axis === 'longitudinal' ? 'active' : ''} onClick={() => setAxis('longitudinal')}>
-              1 · Longitudinal MRI
+            <button type="button" className={axis === 'longitudinal' ? 'active' : ''} onClick={() => selectAxis('longitudinal')}>
+              Longitudinal MRI
             </button>
-            <button type="button" className={axis === 'fusion' ? 'active' : ''} onClick={() => setAxis('fusion')}>
-              2 · Clinical Fusion
+            <button type="button" className={axis === 'inputs' ? 'active' : ''} onClick={() => selectAxis('inputs')}>
+              Inputs
             </button>
-            <button type="button" className={axis === 'mtl' ? 'active' : ''} onClick={() => setAxis('mtl')}>
-              3 · pCR MTL
+            <button type="button" className={axis === 'fusion' ? 'active' : ''} onClick={() => selectAxis('fusion')}>
+              Multimodal Fusion
             </button>
-            <button type="button" className={axis === 'stage2_loss' ? 'active' : ''} onClick={() => setAxis('stage2_loss')}>
-              Stage-2 Survival Losses
+            <button type="button" className={axis === 'head' ? 'active' : ''} onClick={() => selectAxis('head')}>
+              Prediction Head
             </button>
-            <button type="button" className={axis === 'cv_vs_nact' ? 'active' : ''} onClick={() => setAxis('cv_vs_nact')}>
+            <button type="button" className={axis === 'stage2_loss' ? 'active' : ''} onClick={() => selectAxis('stage2_loss')}>
+              Survival Losses
+            </button>
+            <button type="button" className={axis === 'cv_vs_nact' ? 'active' : ''} onClick={() => selectAxis('cv_vs_nact')}>
               CV vs External
             </button>
           </div>
@@ -542,18 +628,17 @@ export function CompareView({
           </div>
         </div>
 
-        {/* Collapsible clean filter drawer (hidden by default to keep UI calm!) */}
         {filtersOpen && (
           <div className="drawer">
             <div className="filter-grid">
               <div>
-                <div className="field-lbl">Pipeline Regime</div>
+                <div className="field-lbl">Pipeline</div>
                 <div className="chip-row">
                   {([
-                    ['all', 'All Pipelines'],
-                    ['two_stage_convex', 'Two-Stage · Direct Readout'],
-                    ['two_stage_mlp', 'Two-Stage · Fusion MLP'],
-                    ['single_stage', 'End-to-End (Single-Stage)'],
+                    ['all', 'All'],
+                    ['two_stage_convex', REGIME_LABELS.two_stage_convex],
+                    ['two_stage_mlp', REGIME_LABELS.two_stage_mlp],
+                    ['single_stage', REGIME_LABELS.single_stage],
                   ] as const).map(([k, lbl]) => (
                     <button key={k} type="button" className={`chip ${regimeFilter === k ? 'on' : ''}`} onClick={() => setRegimeFilter(k)}>
                       {lbl}
@@ -563,14 +648,14 @@ export function CompareView({
               </div>
 
               <div>
-                <div className="field-lbl">Tumour Volumes (FTV)</div>
+                <div className="field-lbl">Inputs (Volume)</div>
                 <div className="chip-row">
                   {([
-                    ['ftv', 'With FTV (apples-to-apples)'],
-                    ['noftv', 'No FTV (MRI + Clin only)'],
-                    ['both', 'Both (split by FTV)'],
+                    ['volume', 'With Volume'],
+                    ['novolume', 'Without Volume'],
+                    ['both', 'Both'],
                   ] as const).map(([k, lbl]) => (
-                    <button key={k} type="button" className={`chip ${ftvFilter === k ? 'on' : ''}`} onClick={() => setFtvFilter(k)}>
+                    <button key={k} type="button" className={`chip ${volumeFilter === k ? 'on' : ''}`} onClick={() => setVolumeFilter(k)}>
                       {lbl}
                     </button>
                   ))}
@@ -578,7 +663,7 @@ export function CompareView({
               </div>
 
               <div>
-                <div className="field-lbl">Two-Stage MLP Backbone</div>
+                <div className="field-lbl">Backbone</div>
                 <div className="chip-row">
                   {manifest.encoders.order.map((enc) => (
                     <button key={enc} type="button" className={`chip ${encoder === enc ? 'on' : ''}`} onClick={() => setEncoder(enc)}>
@@ -591,13 +676,16 @@ export function CompareView({
           </div>
         )}
 
-        <div className="stat-strip">
-          <span>Showing <strong>{points.length}</strong> models</span>
-          <span>FTV: <strong>{ftvFilter === 'ftv' ? 'Included' : ftvFilter === 'noftv' ? 'Excluded' : 'Both'}</strong></span>
-          <span>MLP Backbone: <strong>{encName}</strong></span>
-          <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>
-            Black bars = median & IQR · Click any dot to pin for side-by-side Spec Diff
-          </span>
+        <div className="stat-strip" style={{ alignItems: 'center' }}>
+          <span><strong>{points.length}</strong> models</span>
+          <span>Volume: <strong>{volumeFilter === 'volume' ? 'With Volume' : volumeFilter === 'novolume' ? 'Without Volume' : 'Both'}</strong></span>
+          <span>Backbone: <strong>{backboneName}</strong></span>
+          {loadingBackbone && (
+            <span className="updating-pill" style={{ marginLeft: 'auto' }}>
+              <span className="updating-dot" />
+              Updating…
+            </span>
+          )}
         </div>
 
         <EChart
@@ -612,12 +700,11 @@ export function CompareView({
         />
       </div>
 
-      {/* Pinned Apples-to-Apples Spec Diff (only appears when models are pinned!) */}
       {pinnedPoints.length > 0 && (
         <div className="panel">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">Pinned Spec Diff ({pinnedPoints.length})</h2>
+              <h2 className="panel-title">Spec Diff ({pinnedPoints.length})</h2>
               <p className="panel-sub">
                 <span className="badge same">Matched</span>{' '}
                 <span className="badge diff">Differs</span>
@@ -638,11 +725,14 @@ export function CompareView({
             <table className="tbl">
               <thead>
                 <tr>
-                  <th style={{ width: 165 }}>Axis / Metric</th>
+                  <th style={{ width: 165 }}>Block / Metric</th>
                   {pinnedPoints.map((p) => (
                     <th key={p.id}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                        <span>{p.title}</span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <div>
+                          <div>{p.shortName}</div>
+                          <div className="cell-detail">{p.backboneName}</div>
+                        </div>
                         <button type="button" className="btn" style={{ padding: '0 4px', border: 'none' }} onClick={() => togglePin(p.id)}>
                           ×
                         </button>
@@ -653,12 +743,12 @@ export function CompareView({
               </thead>
               <tbody>
                 {([
-                  ['1 · Longitudinal MRI', (p: ModelPoint) => LONGITUDINAL_SHORT[p.longitudinal]],
-                  ['2 · Clinical Fusion / S2', (p: ModelPoint) => FUSION_SHORT[p.clinicalFusion]],
-                  ['3 · pCR MTL', (p: ModelPoint) => MTL_LABELS[p.mtl]],
-                  ['Tumour Volumes (FTV)', (p: ModelPoint) => (p.useFtv ? 'Included' : 'Excluded')],
-                  ['Backbone Encoder', (p: ModelPoint) => p.encoderName],
-                  ['Stage-1 / Stage-2 Spec', (p: ModelPoint) => `${p.stage1Label} → ${p.stage2Label}`],
+                  ['Pipeline', (p: ModelPoint) => REGIME_LABELS[p.regime]],
+                  ['Backbone', (p: ModelPoint) => p.backboneName],
+                  ['Longitudinal MRI', (p: ModelPoint) => `${LONGITUDINAL_SHORT[p.longitudinal]} · ${p.longitudinalDetail}`],
+                  ['Inputs', (p: ModelPoint) => p.inputsDetail],
+                  ['Multimodal Fusion', (p: ModelPoint) => `${FUSION_SHORT[p.clinicalFusion]} · ${p.fusionDetail}`],
+                  ['Prediction Head', (p: ModelPoint) => `${MTL_LABELS[p.mtl]} · ${p.headDetail}`],
                 ] as [string, (p: ModelPoint) => string][]).map(([lbl, getter]) => {
                   const vals = pinnedPoints.map(getter);
                   const allSame = pinnedPoints.length > 1 && new Set(vals).size === 1;
@@ -699,20 +789,16 @@ export function CompareView({
         </div>
       )}
 
-      {/* Clean Group Summary Table */}
       <div className="panel">
         <div className="panel-head">
-          <div>
-            <h2 className="panel-title">Group Summary</h2>
-            <p className="panel-sub">Medians, IQRs, and leak-free CV-selected transfer per group so you never rely on cherry-picked peaks.</p>
-          </div>
+          <h2 className="panel-title">Group Summary</h2>
           <div style={{ display: 'flex', gap: '0.45rem' }}>
             <button type="button" className="btn" onClick={copySummaryMd}>
               {copied === 'summary' ? <Check size={13} /> : <Copy size={13} />}
               <span>{copied === 'summary' ? 'Copied' : 'Copy Markdown'}</span>
             </button>
             <button type="button" className={`btn ${showRunsTable ? 'active' : ''}`} onClick={() => setShowRunsTable(!showRunsTable)}>
-              {showRunsTable ? 'Hide Individual Runs' : `Browse ${points.length} Runs`}
+              {showRunsTable ? 'Hide Runs' : `Browse ${points.length} Runs`}
             </button>
           </div>
         </div>
@@ -722,7 +808,7 @@ export function CompareView({
             <thead>
               <tr>
                 <th>Group</th>
-                <th>Pipeline / FTV</th>
+                <th>{splitByVolume ? 'Volume' : 'Pipeline'}</th>
                 <th>Runs</th>
                 <th>NACT {mInfo.short} Median [IQR]</th>
                 <th>NACT Best</th>
@@ -754,24 +840,24 @@ export function CompareView({
 
         {showRunsTable && (
           <div style={{ marginTop: '1rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-              <span className="panel-sub">Click any row to pin it to Spec Diff.</span>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.5rem' }}>
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by branch, loss, fusion, MTL…"
-                style={{ width: 250 }}
+                placeholder="Filter runs…"
+                style={{ width: 240 }}
               />
             </div>
             <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
               <table className="tbl">
                 <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
                   <tr>
-                    <th>Model</th>
-                    <th>Longitudinal</th>
-                    <th>Fusion / Stage 2</th>
-                    <th>MTL</th>
+                    <th>Backbone</th>
+                    <th>Longitudinal MRI</th>
+                    <th>Inputs</th>
+                    <th>Multimodal Fusion</th>
+                    <th>Prediction Head</th>
                     <th>Params</th>
                     <th>NACT {mInfo.short}</th>
                     <th>CV {mInfo.short}</th>
@@ -786,12 +872,25 @@ export function CompareView({
                       onClick={() => togglePin(p.id)}
                     >
                       <td>
-                        <strong>{p.title}</strong>
-                        <div className="mono" style={{ color: 'var(--muted)', fontSize: '0.7rem' }}>{p.rawId}</div>
+                        <strong>{p.backboneName}</strong>
+                        <div className="cell-detail">{REGIME_LABELS[p.regime]}</div>
                       </td>
-                      <td>{LONGITUDINAL_SHORT[p.longitudinal]}</td>
-                      <td>{p.stage2Label}</td>
-                      <td>{MTL_LABELS[p.mtl]}</td>
+                      <td>
+                        <strong>{LONGITUDINAL_SHORT[p.longitudinal]}</strong>
+                        <div className="cell-detail">{p.longitudinalDetail}</div>
+                      </td>
+                      <td>
+                        <strong>{INPUTS_SHORT[p.inputs]}</strong>
+                        <div className="cell-detail">{p.inputsDetail}</div>
+                      </td>
+                      <td>
+                        <strong>{FUSION_SHORT[p.clinicalFusion]}</strong>
+                        <div className="cell-detail">{p.fusionDetail}</div>
+                      </td>
+                      <td>
+                        <strong>{MTL_LABELS[p.mtl]}</strong>
+                        <div className="cell-detail">{p.headDetail}</div>
+                      </td>
                       <td>{fmtParams(p.nParams)}</td>
                       <td><strong>{mInfo.fmt(getPointMetric(p, 'nact', metric))}</strong></td>
                       <td>{mInfo.fmt(getPointMetric(p, 'cv', metric))}</td>

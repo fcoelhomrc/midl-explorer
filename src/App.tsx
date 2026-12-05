@@ -6,12 +6,17 @@ import { CompareView } from './views/CompareView';
 import { DeepDiveView } from './views/DeepDiveView';
 import { EncodersView } from './views/EncodersView';
 
-type CleanTab = 'compare' | 'deepdive' | 'encoders';
+type CleanTab = 'compare' | 'deepdive' | 'backbones';
 
 function readCleanUrl(): { tab: CleanTab; cohort: Cohort; encoder: EncoderId } {
   const sp = new URLSearchParams(window.location.search);
   const t = sp.get('tab');
-  const tab: CleanTab = t === 'deepdive' || t === 'clinical' ? 'deepdive' : t === 'encoders' ? 'encoders' : 'compare';
+  const tab: CleanTab =
+    t === 'deepdive' || t === 'clinical'
+      ? 'deepdive'
+      : t === 'backbones' || t === 'encoders'
+      ? 'backbones'
+      : 'compare';
   const cohort: Cohort = sp.get('cohort') === 'cv' ? 'cv' : 'nact';
   const enc = sp.get('enc');
   const encoder: EncoderId = isEncoderId(enc) ? enc : 'meddinov3';
@@ -27,6 +32,7 @@ export function App() {
 
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [cellsByEnc, setCellsByEnc] = useState<Partial<Record<EncoderId, TwoStageCell[]>>>({});
+  const [lastReadyEncoder, setLastReadyEncoder] = useState<EncoderId | null>(null);
   const [studyModels, setStudyModels] = useState<StudyModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,7 +52,6 @@ export function App() {
     loadManifest().then(setManifest).catch((e) => setError(String(e)));
   }, []);
 
-  // Load Compare data lazily only when on Compare tab
   useEffect(() => {
     if (tab !== 'compare') return;
     if (!cellsByEnc[encoder]) {
@@ -61,7 +66,15 @@ export function App() {
     }
   }, [tab, encoder, cellsByEnc, studyModels]);
 
-  const activeCells = cellsByEnc[encoder] ?? null;
+  useEffect(() => {
+    if (cellsByEnc[encoder]) {
+      setLastReadyEncoder(encoder);
+    }
+  }, [encoder, cellsByEnc]);
+
+  const displayedEncoder = cellsByEnc[encoder] ? encoder : lastReadyEncoder;
+  const activeCells = displayedEncoder ? cellsByEnc[displayedEncoder] ?? null : null;
+  const loadingBackbone = Boolean(activeCells && !cellsByEnc[encoder]);
 
   return (
     <div>
@@ -69,7 +82,6 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <h1>MIDL Explorer</h1>
-            <span className="brand-sub">Longitudinal Breast MRI · Survival</span>
           </div>
 
           <nav className="tabs" aria-label="Views">
@@ -79,8 +91,8 @@ export function App() {
             <button type="button" className={`tab-btn ${tab === 'deepdive' ? 'active' : ''}`} onClick={() => setTab('deepdive')}>
               Deep Dive
             </button>
-            <button type="button" className={`tab-btn ${tab === 'encoders' ? 'active' : ''}`} onClick={() => setTab('encoders')}>
-              Encoders (5×)
+            <button type="button" className={`tab-btn ${tab === 'backbones' ? 'active' : ''}`} onClick={() => setTab('backbones')}>
+              Backbones
             </button>
           </nav>
 
@@ -110,10 +122,12 @@ export function App() {
         {!manifest ? (
           <div className="empty">Loading…</div>
         ) : tab === 'compare' ? (
-          activeCells && studyModels ? (
+          activeCells && studyModels && displayedEncoder ? (
             <CompareView
               manifest={manifest}
               encoder={encoder}
+              dataEncoder={displayedEncoder}
+              loadingBackbone={loadingBackbone}
               setEncoder={setEncoder}
               cells={activeCells}
               studyModels={studyModels}

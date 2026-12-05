@@ -1,33 +1,37 @@
 import type { Cohort, EncoderId, Manifest, MetricKey, StudyModel, TwoStageCell } from '../types';
 import { makeCellPin } from './loader';
 
-/** Axis 1: How longitudinal MRI scans are aggregated. */
+/** Block 2: How longitudinal MRI scans are aggregated. */
 export type LongitudinalGroup = 'contrastive' | 'pca' | 'gated' | 'sequence';
 
-/** Axis 2: How MRI is combined with clinical variables and read out in Stage 2. */
+/** Block 3: Whether tumour Volume is included alongside Clinical + MRI inputs. */
+export type InputsGroup = 'with_volume' | 'without_volume';
+
+/** Block 4: How modalities are combined into predictions. */
 export type ClinicalFusionGroup = 'convex' | 'concat_mlp' | 'gated_mlp' | 'e2e_neural';
 
-/** Axis 3: Multi-task learning with pCR vs survival-only. */
+/** Block 5: Prediction head objective. */
 export type MtlGroup = 'surv' | 'pcr_mtl';
 
-/** High-level pipeline family so Stage-2 convex vs MLP vs Single-Stage never blur together. */
+/** Pipeline training split. */
 export type Regime = 'two_stage_convex' | 'two_stage_mlp' | 'single_stage';
 
 export interface ModelPoint {
   id: string;
   rawId: string;
-  title: string;
+  shortName: string;
   encoder: EncoderId;
-  encoderName: string;
+  backboneName: string;
   regime: Regime;
   longitudinal: LongitudinalGroup;
+  longitudinalDetail: string;
+  inputs: InputsGroup;
+  inputsDetail: string;
+  useVolume: boolean;
   clinicalFusion: ClinicalFusionGroup;
+  fusionDetail: string;
   mtl: MtlGroup;
-  useFtv: boolean;
-  stage1Label: string;
-  stage2Label: string;
-  mriFeatures: string;
-  objectiveLabel: string;
+  headDetail: string;
   lossCode: string | null;
   nParams: number | null;
   nact_Uno: number | null;
@@ -43,43 +47,140 @@ export interface ModelPoint {
 }
 
 export const LONGITUDINAL_LABELS: Record<LongitudinalGroup, string> = {
-  contrastive: 'Contrastive\n(Two-Stage)',
-  pca: 'PCA-8 Control\n(Two-Stage)',
-  gated: 'Two-Visit Gated\n(Single-Stage)',
-  sequence: 'Recurrent Seq\n(Single-Stage)',
+  contrastive: 'Contrastive\nUnsupervised S1',
+  pca: 'PCA-8\nUntrained control',
+  gated: 'First + Last Scan\nPaired visits',
+  sequence: 'Recurrent\nLSTM / GRU',
 };
 
 export const LONGITUDINAL_SHORT: Record<LongitudinalGroup, string> = {
-  contrastive: 'Contrastive (Two-Stage)',
-  pca: 'PCA-8 Control (Two-Stage)',
-  gated: 'Two-Visit Gated (Single-Stage)',
-  sequence: 'Recurrent Sequence (Single-Stage)',
+  contrastive: 'Contrastive',
+  pca: 'PCA-8',
+  gated: 'First + Last Scan',
+  sequence: 'Recurrent',
+};
+
+export const INPUTS_LABELS: Record<InputsGroup, string> = {
+  with_volume: 'With Volume\nClinical + Volume + MRI',
+  without_volume: 'Without Volume\nClinical + MRI only',
+};
+
+export const INPUTS_SHORT: Record<InputsGroup, string> = {
+  with_volume: 'With Volume',
+  without_volume: 'Without Volume',
 };
 
 export const FUSION_LABELS: Record<ClinicalFusionGroup, string> = {
-  convex: 'Direct Readout\n(Cox / MTLR / PMF)',
-  concat_mlp: 'Concatenation\n(MLP)',
-  gated_mlp: 'Gated Fusion\n(MLP)',
-  e2e_neural: 'End-to-End\nJoint Fusion',
+  convex: 'Direct Readout\nCox / MTLR / PMF',
+  concat_mlp: 'Concatenation\nMLP',
+  gated_mlp: 'Gated\nMLP',
+  e2e_neural: 'Joint End-to-End\nSingle-stage',
 };
 
 export const FUSION_SHORT: Record<ClinicalFusionGroup, string> = {
-  convex: 'Direct Readout (Cox / MTLR / PMF)',
-  concat_mlp: 'Concatenation (MLP)',
-  gated_mlp: 'Gated Fusion (MLP)',
-  e2e_neural: 'End-to-End Joint Fusion',
+  convex: 'Direct Readout',
+  concat_mlp: 'Concatenation',
+  gated_mlp: 'Gated',
+  e2e_neural: 'Joint End-to-End',
 };
 
 export const MTL_LABELS: Record<MtlGroup, string> = {
   surv: 'Survival Only',
-  pcr_mtl: 'Survival + pCR MTL',
+  pcr_mtl: 'Survival + pCR (MTL)',
 };
 
 export const REGIME_LABELS: Record<Regime, string> = {
-  two_stage_convex: 'Two-Stage · Direct Readout',
-  two_stage_mlp: 'Two-Stage · Fusion MLP',
-  single_stage: 'End-to-End (Single-Stage)',
+  two_stage_convex: 'Two-Stage · Direct',
+  two_stage_mlp: 'Two-Stage · MLP',
+  single_stage: 'Single-Stage',
 };
+
+const LOSS_NAMES: Record<string, string> = {
+  'S-PMF': 'PMF',
+  'S-DH': 'DeepHit',
+  'S-MTLR': 'MTLR',
+  'S-WEIB': 'Weibull',
+  'S-DT': 'Discrete-Time',
+  'S-RIDGE': 'Ridge Cox',
+  'S-ENET': 'Elastic-Net Cox',
+  'S-RANK': 'Pairwise Rank',
+  'S-GBM': 'Boosted Cox',
+};
+
+const GEOM_NAMES: Record<string, string> = {
+  A: 'Axis',
+  H: 'Sep Head',
+  L: 'Log-Norm',
+  P: 'Norm',
+};
+
+const CONTRAST_LOSS_NAMES: Record<string, string> = {
+  GAP: 'GAP',
+  MR: 'Order',
+  PS: 'Pairwise',
+  RNC: 'Dist',
+};
+
+function formatMriDim(aligned: string, manifest: Manifest): string {
+  if (aligned === 'speed') return 'MRI 1D (speed)';
+  if (aligned === 'first') return 'MRI 2D (speed + ρ₁)';
+  if (aligned === 'dir') return 'MRI 10D (full)';
+  return manifest.axes.aligned[aligned]?.short ?? aligned;
+}
+
+function formatMtlDetail(code: string): string {
+  switch (code) {
+    case 'SURV':
+      return 'Survival only';
+    case 'EQ':
+      return 'Survival + pCR (1:1)';
+    case 'W55':
+      return 'Survival + pCR (0.5/0.5)';
+    case 'W73':
+      return 'Survival + pCR (0.7/0.3)';
+    case 'W37':
+      return 'Survival + pCR (0.3/0.7)';
+    case 'UW':
+      return 'Survival + pCR (UW)';
+    case 'DWA':
+      return 'Survival + pCR (DWA)';
+    default:
+      return code;
+  }
+}
+
+function formatStudyLongitudinal(m: StudyModel, longitudinal: LongitudinalGroup): string {
+  if (longitudinal === 'pca') return 'PCA-8';
+  if (longitudinal === 'contrastive') {
+    const match = m.model.match(/(?:CFM?|S1)-([AHLP])-(GAP|MR|PS|RNC)/);
+    if (match) {
+      const geom = GEOM_NAMES[match[1]] ?? match[1];
+      const loss = CONTRAST_LOSS_NAMES[match[2]] ?? match[2];
+      return `${geom} + ${loss}`;
+    }
+    return 'Contrastive';
+  }
+  if (longitudinal === 'gated') {
+    if (m.model.includes('d10k') || m.model.includes(':D-')) return 'First scan + change';
+    if (m.model.includes('grid')) return 'Both scans (uncapped)';
+    return 'Both scans';
+  }
+  const token = m.model.split(':')[1] ?? m.model;
+  if (token.startsWith('GRUD-CHG')) return 'GRU-D + changes';
+  if (token.startsWith('GRUD')) return 'GRU-D';
+  if (token.startsWith('GRU-DT-CHG')) return 'GRU + Δt + changes';
+  if (token.startsWith('GRU-DT')) return 'GRU + Δt';
+  if (token.startsWith('GRU-CHG')) return 'GRU + changes';
+  if (token.startsWith('GRU')) return 'GRU';
+  if (token.startsWith('TLSTM-CHG')) return 'Time-LSTM + changes';
+  if (token.startsWith('TLSTM')) return 'Time-LSTM';
+  if (token.startsWith('LSTM-DT-CHG')) return 'LSTM + Δt + changes';
+  if (token.startsWith('LSTM-DT')) return 'LSTM + Δt';
+  if (token.startsWith('LSTM-CHG')) return 'LSTM + changes';
+  if (token.startsWith('LSTM')) return 'LSTM';
+  if (token.startsWith('POOL')) return 'Mean Pool';
+  return token;
+}
 
 export function buildUnifiedPoints(
   cells: TwoStageCell[],
@@ -89,31 +190,43 @@ export function buildUnifiedPoints(
   includeStudy: boolean
 ): ModelPoint[] {
   const out: ModelPoint[] = [];
-  const encName = manifest.encoders.specs[encoder]?.name ?? encoder;
+  const backboneName = manifest.encoders.specs[encoder]?.name ?? encoder;
 
-  // 1. Two-Stage Neural MLP 504-cell grid (for the active encoder)
+  // 1. Two-Stage MLP 504-cell grid (for the active backbone)
   for (const c of cells) {
     const isPca = c.branch === 'S1-PCA';
-    const bShort = manifest.axes.branch[c.branch]?.short ?? c.branch;
-    const alShort = manifest.axes.aligned[c.aligned]?.short ?? c.aligned;
-    const fuName = manifest.axes.fusion[c.fusion]?.name ?? c.fusion;
-    const mtlName = manifest.axes.mtl[c.mtl]?.name ?? c.mtl;
+    const longitudinal: LongitudinalGroup = isPca ? 'pca' : 'contrastive';
+    const longitudinalDetail = isPca ? 'PCA-8' : manifest.axes.branch[c.branch]?.short ?? c.branch;
+    const mriDim = formatMriDim(c.aligned, manifest);
+    const useVolume = c.use_ftv;
+    const inputs: InputsGroup = useVolume ? 'with_volume' : 'without_volume';
+    const inputsDetail = useVolume
+      ? `Clinical + Volume + ${mriDim}`
+      : `Clinical + ${mriDim} (no Volume)`;
+    const clinicalFusion: ClinicalFusionGroup = c.fusion === 'concat' ? 'concat_mlp' : 'gated_mlp';
+    const fusionDetail = c.fusion === 'concat'
+      ? `Concatenation MLP (${c.scale})`
+      : `Gated MLP (${c.scale})`;
+    const mtl: MtlGroup = c.mtl === 'SURV' ? 'surv' : 'pcr_mtl';
+    const headDetail = formatMtlDetail(c.mtl);
+    const shortName = `${LONGITUDINAL_SHORT[longitudinal]} · ${c.fusion === 'concat' ? 'Concat MLP' : 'Gated MLP'}`;
 
     out.push({
       id: makeCellPin(encoder, c.cell),
       rawId: c.cell,
-      title: `${encName} · ${bShort} · ${alShort}${c.use_ftv ? '+FTV' : ''} · ${c.fusion} · ${c.mtl}`,
+      shortName,
       encoder,
-      encoderName: encName,
+      backboneName,
       regime: 'two_stage_mlp',
-      longitudinal: isPca ? 'pca' : 'contrastive',
-      clinicalFusion: c.fusion === 'concat' ? 'concat_mlp' : 'gated_mlp',
-      mtl: c.mtl === 'SURV' ? 'surv' : 'pcr_mtl',
-      useFtv: c.use_ftv,
-      stage1Label: manifest.axes.branch[c.branch]?.name ?? c.branch,
-      stage2Label: `${fuName} MLP (${c.scale})`,
-      mriFeatures: `${alShort}${c.use_ftv ? ' + FTV' : ' (no FTV)'}`,
-      objectiveLabel: mtlName,
+      longitudinal,
+      longitudinalDetail,
+      inputs,
+      inputsDetail,
+      useVolume,
+      clinicalFusion,
+      fusionDetail,
+      mtl,
+      headDetail,
       lossCode: null,
       nParams: c.n_params,
       nact_Uno: c.nact_Uno,
@@ -129,11 +242,10 @@ export function buildUnifiedPoints(
     });
   }
 
-  // 2. Earlier study models (MedDINOv3 <= 10k pass: Single-Stage Gated/Seq, #208 E2E Contrastive, #200/#211 Convex)
+  // 2. Study models (MedDINOv3 <= 10k pass: Single-Stage First+Last/Recurrent/Contrastive + Two-Stage Direct Readout)
   if (includeStudy) {
     for (const m of studyModels) {
       if (m.cap !== '10k' || m.family === 'reference') continue;
-      // Avoid duplicating #200 S-RIDGE which already exists in `probe` with identical numbers
       if (m.family === 'cf') continue;
 
       const isProbe = m.family === 'probe';
@@ -148,24 +260,43 @@ export function buildUnifiedPoints(
       const regime: Regime = isProbe ? 'two_stage_convex' : 'single_stage';
       const clinicalFusion: ClinicalFusionGroup = isProbe ? 'convex' : 'e2e_neural';
       const mtl: MtlGroup = !isProbe && m.head !== 'SURV' ? 'pcr_mtl' : 'surv';
+      const longitudinalDetail = formatStudyLongitudinal(m, longitudinal);
+      const lossName = LOSS_NAMES[m.head] ?? m.head;
+
+      const fusionDetail = isProbe
+        ? `Direct ${lossName}`
+        : longitudinal === 'gated'
+        ? 'Joint Gated'
+        : longitudinal === 'sequence'
+        ? 'Joint Recurrent'
+        : 'Joint Neural';
+
+      const headDetail = isProbe
+        ? lossName
+        : m.head === 'SURV'
+        ? 'Survival only (Cox)'
+        : formatMtlDetail(m.head);
+
+      const shortName = isProbe
+        ? `${LONGITUDINAL_SHORT[longitudinal]} · Direct ${lossName}`
+        : `${LONGITUDINAL_SHORT[longitudinal]} · ${fusionDetail}`;
 
       out.push({
         id: `study:10k:${m.model}`,
         rawId: m.model,
-        title: m.label,
+        shortName,
         encoder: 'meddinov3',
-        encoderName: 'MedDINOv3',
+        backboneName: 'MedDINOv3',
         regime,
         longitudinal,
+        longitudinalDetail,
+        inputs: 'with_volume',
+        inputsDetail: 'Clinical + Volume + MRI',
+        useVolume: true,
         clinicalFusion,
+        fusionDetail,
         mtl,
-        useFtv: true, // all #177/#189/#200/#208/#211 models use 9D clinical + FTV
-        stage1Label: isCtrl
-          ? 'Untrained PCA-8 (Control)'
-          : `${m.branch_family} (${m.model.split(':')[1]?.split('__')[0] ?? m.family})`,
-        stage2Label: isProbe ? `Direct ${m.head}` : 'End-to-End Head',
-        mriFeatures: 'MRI + FTV + Clin (9D)',
-        objectiveLabel: isProbe ? `Survival only (${m.head})` : m.head === 'SURV' ? 'Survival only (Cox)' : `Joint Survival + pCR (${m.head})`,
+        headDetail,
         lossCode: isProbe ? m.head : null,
         nParams: m.n_params,
         nact_Uno: m.nact_Uno,

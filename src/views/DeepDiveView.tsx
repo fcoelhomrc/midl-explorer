@@ -29,12 +29,12 @@ interface DeepDiveViewProps {
 }
 
 const KM_ROLES: { key: string; title: string; colorKey: 'orange' | 'teal' | 'green' | 'orangeDark' | 'blue' | 'muted' }[] = [
-  { key: 'top_sep', title: 'Lead (Balanced Surv+pCR)', colorKey: 'orange' },
-  { key: 'top_cv', title: 'CV-Selected #1 (Leak-Free)', colorKey: 'teal' },
+  { key: 'top_sep', title: 'Lead (Surv + pCR)', colorKey: 'orange' },
+  { key: 'top_cv', title: 'CV-Selected #1', colorKey: 'teal' },
   { key: 'top_mtl', title: 'Peak External', colorKey: 'green' },
   { key: 'ref_pca_lin', title: 'PCA-8 + Linear Cox', colorKey: 'orangeDark' },
-  { key: 'ref_e2e', title: 'End-to-End Baseline', colorKey: 'blue' },
-  { key: 'best_no_ftv', title: 'Without Tumour Volume', colorKey: 'muted' },
+  { key: 'ref_e2e', title: 'Single-Stage Baseline', colorKey: 'blue' },
+  { key: 'best_no_ftv', title: 'Without Volume', colorKey: 'muted' },
 ];
 
 const EMB_BRANCHES = ['S1-H-MR', 'S1-L-RNC', 'S1-P-MR', 'S1-PCA'];
@@ -43,8 +43,17 @@ function formatCellShort(cell: string, manifest: Manifest): string {
   const [b, feat, fu, mtl] = cell.split('__');
   if (!b || !feat || !fu || !mtl) return cell;
   const al = feat.replace(/_ftv$/, '');
-  const ftv = feat.endsWith('_ftv') ? '+FTV' : '';
-  return `${manifest.axes.branch[b]?.short ?? b} · ${manifest.axes.aligned[al]?.short ?? al}${ftv} · ${fu} · ${mtl}`;
+  const vol = feat.endsWith('_ftv') ? '+Volume' : 'No Volume';
+  const fuLabel = fu === 'concat' ? 'Concat' : fu === 'gated' ? 'Gated' : fu;
+  const mtlLabel = manifest.axes.mtl[mtl]?.short ?? mtl;
+  return `${manifest.axes.branch[b]?.short ?? b} · ${manifest.axes.aligned[al]?.short ?? al} · ${vol} · ${fuLabel} · ${mtlLabel}`;
+}
+
+function formatFeatureLabel(raw: string): string {
+  if (raw === 'ALL MRI tumor volumes (FTV)') return 'ALL Volume features';
+  if (raw === 'Final tumor volume (log FTV_last)') return 'Final volume (log V_last)';
+  if (raw === 'First tumor volume (log FTV₀)') return 'First volume (log V₀)';
+  return raw.replace(/FTV/g, 'Volume');
 }
 
 export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: DeepDiveViewProps) {
@@ -65,34 +74,52 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
   const [embProj, setEmbProj] = useState<'tsne' | 'pca'>('tsne');
   const [embColor, setEmbColor] = useState<'subtype' | 'd_ftv' | 'event'>('subtype');
 
-  // Load only the active subview's slice!
+  const [loadingSub, setLoadingSub] = useState(false);
+  const [loadingBranch, setLoadingBranch] = useState(false);
+
+  // Stale-while-revalidate: never null out mounted chart data while switching backbones
   useEffect(() => {
     let alive = true;
+    setLoadingSub(true);
     if (sub === 'km') {
-      setKmDca(null);
-      loadKmDca(encoder).then((d) => alive && setKmDca(d));
+      loadKmDca(encoder).then((d) => {
+        if (!alive) return;
+        setKmDca(d);
+        setLoadingSub(false);
+      });
     } else if (sub === 'fi') {
-      setFiData(null);
       loadFeatureImportance(encoder).then((rows) => {
         if (!alive) return;
         setFiData(rows);
         const unique = Array.from(new Set(rows.map((r) => r.cell)));
-        setFiModelA(unique[0] ?? '');
-        setFiModelB(unique[1] ?? unique[0] ?? '');
+        setFiModelA((prev) => (prev && unique.includes(prev) ? prev : unique[0] ?? ''));
+        setFiModelB((prev) => (prev && unique.includes(prev) ? prev : unique[1] ?? unique[0] ?? ''));
+        setLoadingSub(false);
       });
     } else {
-      setEmbSummary(null);
-      loadEmbeddingSummary(encoder).then((s) => alive && setEmbSummary(s));
+      loadEmbeddingSummary(encoder).then((s) => {
+        if (!alive) return;
+        setEmbSummary(s);
+        setLoadingSub(false);
+      });
     }
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, [sub, encoder]);
 
   useEffect(() => {
     if (sub !== 'emb') return;
     let alive = true;
-    setEmbFull(null);
-    loadEmbeddingBranch(encoder, embBranch).then((b) => alive && setEmbFull(b));
-    return () => { alive = false; };
+    setLoadingBranch(true);
+    loadEmbeddingBranch(encoder, embBranch).then((b) => {
+      if (!alive) return;
+      setEmbFull(b);
+      setLoadingBranch(false);
+    });
+    return () => {
+      alive = false;
+    };
   }, [sub, encoder, embBranch]);
 
   const kmCoh = cohort === 'nact' ? 'nact' : 'ispy1_cv';
@@ -124,7 +151,7 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
   }, [kmDca, kmKey, kmCoh, pal]);
 
   const dcaOption: EChartsCoreOption | null = useMemo(() => {
-    if (!kmDca) return null;
+    if (!kmDca || !kmDca.top_sep) return null;
     const refDca = kmDca.top_sep.cohorts[kmCoh].dca_3y;
     const ymax = Math.max(0.32, refDca.event_rate_km + 0.05);
     const series: Record<string, unknown>[] = [
@@ -193,7 +220,7 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
       legend: { top: 0, left: 0, right: 64, textStyle: { color: pal.ink2, fontSize: 11 } },
       grid: { left: 215, right: 28, top: 44, bottom: 44 },
       xAxis: { type: 'value', name: "Held-out ΔUno's C when shuffled", nameLocation: 'middle', nameGap: 28, axisLabel: { color: pal.ink2 }, splitLine: { lineStyle: { color: pal.grid } } },
-      yAxis: { type: 'category', data: feats, axisLabel: { color: pal.ink, fontSize: 11.5 }, axisLine: { lineStyle: { color: pal.axis } } },
+      yAxis: { type: 'category', data: feats.map(formatFeatureLabel), axisLabel: { color: pal.ink, fontSize: 11.5 }, axisLine: { lineStyle: { color: pal.axis } } },
       series,
     };
   }, [fiData, fiModelA, fiModelB, fiScope, kmCoh, manifest, pal]);
@@ -246,7 +273,7 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
     if (!embSummary) return null;
     const rev = [...EMB_BRANCHES].reverse();
     const labels = rev.map((b) => manifest.axes.branch[b]?.short ?? b);
-    const ftvR = rev.map((b) => Number(Math.abs(embSummary.branches[b]?.cohorts[embCoh]?.continuous_corrs['Δlog FTV']?.speed_r ?? 0).toFixed(3)));
+    const volR = rev.map((b) => Number(Math.abs(embSummary.branches[b]?.cohorts[embCoh]?.continuous_corrs['Δlog FTV']?.speed_r ?? 0).toFixed(3)));
     const subAuc = rev.map((b) => {
       const tp = embSummary.branches[b]?.cohorts[embCoh]?.trait_probes;
       if (!tp) return 0;
@@ -262,7 +289,7 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
       xAxis: { type: 'value', name: 'Score (0–1)', nameLocation: 'middle', nameGap: 28, min: 0, max: 0.85, axisLabel: { color: pal.ink2 }, splitLine: { lineStyle: { color: pal.grid } } },
       yAxis: { type: 'category', data: labels, axisLabel: { color: pal.ink, fontSize: 11 } },
       series: [
-        { name: '|r(MRI speed, Δlog FTV)|', type: 'bar', itemStyle: { color: pal.orange, borderRadius: 2 }, data: ftvR },
+        { name: '|r(MRI speed, ΔVolume)|', type: 'bar', itemStyle: { color: pal.orange, borderRadius: 2 }, data: volR },
         { name: 'Receptor probe AUC (chance=0.50)', type: 'bar', itemStyle: { color: pal.muted, borderRadius: 2 }, data: subAuc, markLine: { silent: true, symbol: 'none', data: [{ xAxis: 0.5, lineStyle: { color: pal.axis, type: 'dotted' } }] } },
       ],
     };
@@ -270,6 +297,10 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
 
   const activeKm = kmDca?.[kmKey]?.cohorts[kmCoh];
   const activeEmb = embSummary?.branches[embBranch]?.cohorts[embCoh];
+  const isUpdating =
+    (sub === 'km' && loadingSub && Boolean(kmDca)) ||
+    (sub === 'fi' && loadingSub && Boolean(fiData)) ||
+    (sub === 'emb' && (loadingSub || loadingBranch) && Boolean(embSummary || embFull));
 
   return (
     <div className="panel">
@@ -287,6 +318,12 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
         </div>
 
         <div className="field" style={{ marginLeft: 'auto' }}>
+          {isUpdating && (
+            <span className="updating-pill">
+              <span className="updating-dot" />
+              Updating…
+            </span>
+          )}
           <span className="field-lbl">Backbone</span>
           <select value={encoder} onChange={(e) => setEncoder(e.target.value as EncoderId)}>
             {manifest.encoders.order.map((enc) => (
@@ -363,12 +400,12 @@ export function DeepDiveView({ manifest, encoder, setEncoder, cohort, dark }: De
             </div>
             <select value={embColor} onChange={(e) => setEmbColor(e.target.value as typeof embColor)}>
               <option value="subtype">Color: Receptor Subtype</option>
-              <option value="d_ftv">Color: Shrinkage (Δlog FTV)</option>
+              <option value="d_ftv">Color: Shrinkage (ΔVolume)</option>
               <option value="event">Color: Recurrence</option>
             </select>
             {activeEmb && (
               <span style={{ marginLeft: 'auto' }}>
-                Shrinkage <strong>|r| = {Math.abs(activeEmb.continuous_corrs['Δlog FTV'].speed_r).toFixed(2)}</strong> · Subtype Δcos = {activeEmb.subtype_clustering.delta_cos.toFixed(3)}
+                Shrinkage |r| vs ΔVolume = <strong>{Math.abs(activeEmb.continuous_corrs['Δlog FTV']?.speed_r ?? 0).toFixed(2)}</strong> · Subtype Δcos = {activeEmb.subtype_clustering.delta_cos.toFixed(3)}
               </span>
             )}
           </div>
