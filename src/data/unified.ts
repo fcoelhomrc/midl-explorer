@@ -57,17 +57,17 @@ export const LONGITUDINAL_SHORT: Record<LongitudinalGroup, string> = {
 };
 
 export const FUSION_LABELS: Record<ClinicalFusionGroup, string> = {
-  convex: 'Convex Readout\n(Linear / MTLR / PMF)',
-  concat_mlp: 'Two-Stage\nConcat MLP',
-  gated_mlp: 'Two-Stage\nGated MLP',
-  e2e_neural: 'End-to-End\nNeural Fusion',
+  convex: 'Direct Readout\n(Cox / MTLR / PMF)',
+  concat_mlp: 'Concatenation\n(MLP)',
+  gated_mlp: 'Gated Fusion\n(MLP)',
+  e2e_neural: 'End-to-End\nJoint Fusion',
 };
 
 export const FUSION_SHORT: Record<ClinicalFusionGroup, string> = {
-  convex: 'Convex Readout (Linear / Discrete-Time)',
-  concat_mlp: 'Two-Stage Concat MLP',
-  gated_mlp: 'Two-Stage Gated MLP',
-  e2e_neural: 'End-to-End Neural Fusion',
+  convex: 'Direct Readout (Cox / MTLR / PMF)',
+  concat_mlp: 'Concatenation (MLP)',
+  gated_mlp: 'Gated Fusion (MLP)',
+  e2e_neural: 'End-to-End Joint Fusion',
 };
 
 export const MTL_LABELS: Record<MtlGroup, string> = {
@@ -76,9 +76,9 @@ export const MTL_LABELS: Record<MtlGroup, string> = {
 };
 
 export const REGIME_LABELS: Record<Regime, string> = {
-  two_stage_convex: 'Two-Stage Convex (#200/#211)',
-  two_stage_mlp: 'Two-Stage Neural MLP (504 grid)',
-  single_stage: 'Single-Stage Neural',
+  two_stage_convex: 'Two-Stage · Direct Readout',
+  two_stage_mlp: 'Two-Stage · Fusion MLP',
+  single_stage: 'End-to-End (Single-Stage)',
 };
 
 export function buildUnifiedPoints(
@@ -163,7 +163,7 @@ export function buildUnifiedPoints(
         stage1Label: isCtrl
           ? 'Untrained PCA-8 (Control)'
           : `${m.branch_family} (${m.model.split(':')[1]?.split('__')[0] ?? m.family})`,
-        stage2Label: isProbe ? `Convex ${m.head}` : 'End-to-End Neural Head',
+        stage2Label: isProbe ? `Direct ${m.head}` : 'End-to-End Head',
         mriFeatures: 'MRI + FTV + Clin (9D)',
         objectiveLabel: isProbe ? `Survival only (${m.head})` : m.head === 'SURV' ? 'Survival only (Cox)' : `Joint Survival + pCR (${m.head})`,
         lossCode: isProbe ? m.head : null,

@@ -33,7 +33,7 @@ const KM_ROLES: { key: string; title: string; colorKey: 'orange' | 'teal' | 'gre
   { key: 'top_cv', title: 'CV-Selected #1 (Leak-Free)', colorKey: 'teal' },
   { key: 'top_mtl', title: 'Peak External', colorKey: 'green' },
   { key: 'ref_pca_lin', title: 'PCA-8 + Linear Cox', colorKey: 'orangeDark' },
-  { key: 'ref_e2e', title: 'Single-Stage Neural Baseline', colorKey: 'blue' },
+  { key: 'ref_e2e', title: 'End-to-End Baseline', colorKey: 'blue' },
   { key: 'best_no_ftv', title: 'Without Tumour Volume', colorKey: 'muted' },
 ];
 

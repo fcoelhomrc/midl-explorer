@@ -516,7 +516,7 @@ export function CompareView({
               3 · pCR MTL
             </button>
             <button type="button" className={axis === 'stage2_loss' ? 'active' : ''} onClick={() => setAxis('stage2_loss')}>
-              Stage-2 Convex Losses
+              Stage-2 Survival Losses
             </button>
             <button type="button" className={axis === 'cv_vs_nact' ? 'active' : ''} onClick={() => setAxis('cv_vs_nact')}>
               CV vs External
@@ -550,10 +550,10 @@ export function CompareView({
                 <div className="field-lbl">Pipeline Regime</div>
                 <div className="chip-row">
                   {([
-                    ['all', 'All Regimes'],
-                    ['two_stage_convex', 'Two-Stage Convex (#200/#211)'],
-                    ['two_stage_mlp', 'Two-Stage MLP (504 grid)'],
-                    ['single_stage', 'Single-Stage Neural'],
+                    ['all', 'All Pipelines'],
+                    ['two_stage_convex', 'Two-Stage · Direct Readout'],
+                    ['two_stage_mlp', 'Two-Stage · Fusion MLP'],
+                    ['single_stage', 'End-to-End (Single-Stage)'],
                   ] as const).map(([k, lbl]) => (
                     <button key={k} type="button" className={`chip ${regimeFilter === k ? 'on' : ''}`} onClick={() => setRegimeFilter(k)}>
                       {lbl}
@@ -722,7 +722,7 @@ export function CompareView({
             <thead>
               <tr>
                 <th>Group</th>
-                <th>Stage-2 Regime / FTV</th>
+                <th>Pipeline / FTV</th>
                 <th>Runs</th>
                 <th>NACT {mInfo.short} Median [IQR]</th>
                 <th>NACT Best</th>
