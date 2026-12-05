@@ -1,5 +1,7 @@
 export type Cohort = 'nact' | 'cv';
 
+export type EncoderId = 'omnirad' | 'mricore' | 'curia2' | 'meddinov3' | 'dinov3';
+
 export type MetricKey =
   | 'Uno'
   | 'C'
@@ -9,6 +11,110 @@ export type MetricKey =
   | 'overfit_gap';
 
 export type AxisKey = 'branch' | 'aligned' | 'use_ftv' | 'fusion' | 'mtl' | 'scale';
+
+export interface EncoderSpotlightItem {
+  cell: string;
+  label: string;
+  km_key: string;
+  cv_Uno: number;
+  nact_Uno: number;
+  n_params: number;
+}
+
+export interface EncoderSpotlight {
+  top_cv: EncoderSpotlightItem;
+  lead: EncoderSpotlightItem;
+  peak: EncoderSpotlightItem;
+  no_ftv: EncoderSpotlightItem;
+}
+
+export interface EncoderSpec {
+  name: string;
+  short: string;
+  domain: string;
+  arch: string;
+  ref: string;
+  audit: string;
+  color: string;
+  dash: 'solid' | 'dashed';
+  medical: boolean;
+  spotlight: EncoderSpotlight;
+}
+
+export interface DistStats {
+  n: number;
+  mean: number;
+  median: number;
+  q25: number;
+  q75: number;
+  max: number;
+  min: number;
+}
+
+export interface MetricDistStats {
+  Uno: DistStats;
+  C: DistStats;
+  iAUC: DistStats;
+  IBS: DistStats;
+}
+
+export interface EncoderCohortSummary {
+  ftv_all: MetricDistStats;
+  noftv_trained: MetricDistStats;
+  noftv_pca: MetricDistStats;
+  ftv_pca: { Uno: DistStats };
+  peak_cell: string;
+  peak_Uno: number;
+  peak_iAUC: number;
+  peak_IBS: number;
+  peak_auc_curve: number[];
+  noftv_peak_cell: string;
+  noftv_peak_Uno: number;
+  noftv_peak_iAUC: number;
+  noftv_auc_curve: number[];
+  cv_selected_cell: string;
+  cv_selected_Uno: number;
+  cv_selected_iAUC: number;
+  cv_selected_IBS: number;
+  cv_selected_auc_curve: number[];
+  cv_selected_hr: number;
+  cv_selected_logrank_p: number;
+  lead_hr: number;
+  lead_logrank_p: number;
+  best_nb25: number;
+  fi_cell: string;
+  fi_blocks: {
+    contrastive_mri: number;
+    ftv: number;
+    clinical: number;
+  };
+  stage1_shrinkage_r_trained: number;
+  stage1_shrinkage_r_pca: number;
+  stage1_subtype_delta_cos: number;
+}
+
+export interface EncoderSummary {
+  id: EncoderId;
+  name: string;
+  short: string;
+  domain: string;
+  arch: string;
+  ref: string;
+  audit: string;
+  color: string;
+  dash: 'solid' | 'dashed';
+  medical: boolean;
+  n_cells: number;
+  cohorts: {
+    nact: EncoderCohortSummary;
+    cv: EncoderCohortSummary;
+  };
+}
+
+export interface EncodersBundle {
+  order: EncoderId[];
+  encoders: EncoderSummary[];
+}
 
 export interface AxisOptionMeta {
   name: string;
@@ -44,7 +150,9 @@ export interface ReferenceModel {
 
 export interface Manifest {
   schema_version: number;
+  default_encoder: EncoderId;
   two_stage_cells: number;
+  total_encoder_cells: number;
   study_models_10k: number;
   study_models_1k: number;
   repro: Record<string, unknown>;
@@ -55,12 +163,11 @@ export interface Manifest {
     nact_ibs_sd: number;
   };
   references: ReferenceModel[];
-  spotlight: {
-    top_cv: { cell: string; label: string; km_key: string; cv_Uno: number; nact_Uno: number; n_params: number };
-    lead: { cell: string; label: string; km_key: string; cv_Uno: number; nact_Uno: number; n_params: number };
-    peak: { cell: string; label: string; km_key: string; cv_Uno: number; nact_Uno: number; n_params: number };
-    no_ftv: { cell: string; label: string; km_key: string };
+  encoders: {
+    order: EncoderId[];
+    specs: Record<EncoderId, EncoderSpec>;
   };
+  spotlight: EncoderSpotlight;
   axes: {
     branch: Record<string, AxisOptionMeta>;
     aligned: Record<string, AxisOptionMeta>;
@@ -165,6 +272,7 @@ export interface KmDcaCohort {
 
 export interface KmDcaModel {
   label: string;
+  cell_id?: string | null;
   cohorts: {
     nact: KmDcaCohort;
     ispy1_cv: KmDcaCohort;
@@ -267,4 +375,4 @@ export interface FilterState {
   scale: string[];
 }
 
-export type TabId = 'workbench' | 'clinical' | 'benchmarks' | 'curation';
+export type TabId = 'workbench' | 'encoders' | 'clinical' | 'benchmarks' | 'curation';

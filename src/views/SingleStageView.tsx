@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts/core';
 import { Pin } from 'lucide-react';
-import type { Cohort, MetricKey, StudyModel, TwoStageCell } from '../types';
-import { loadStudyModels, statsOf } from '../data/loader';
+import type { Cohort, EncoderId, Manifest, MetricKey, StudyModel, TwoStageCell } from '../types';
+import { loadStudyModels, makeCellPin, statsOf } from '../data/loader';
 import { fmtParams, getPalette, hexToRgba, METRIC_INFO } from '../theme';
 import { EChart } from '../components/EChart';
 
 interface SingleStageViewProps {
+  manifest: Manifest;
+  encoder: EncoderId;
   cells: TwoStageCell[];
   cohort: Cohort;
   metric: MetricKey;
@@ -30,6 +32,8 @@ function getStudyMetric(m: StudyModel, cohort: Cohort, metric: MetricKey): numbe
 }
 
 export function SingleStageView({
+  manifest,
+  encoder,
   cells,
   cohort,
   metric,
@@ -39,6 +43,7 @@ export function SingleStageView({
   dark,
 }: SingleStageViewProps) {
   const pal = getPalette(dark);
+  const encName = manifest.encoders.specs[encoder]?.name ?? encoder;
   const [models, setModels] = useState<StudyModel[] | null>(null);
   const [cap, setCap] = useState<'10k' | '1k'>('10k');
   const [readoutFilter, setReadoutFilter] = useState<'all' | 'neural' | 'probe'>('all');
@@ -88,7 +93,7 @@ export function SingleStageView({
         { label: 'Frozen Branch +\nConvex Probe (#211)', color: pal.purple, items: [] },
       ];
       if (includeTwoStage) {
-        buckets.push({ label: 'Two-Stage Clean\n(+FTV, 252 cells)', color: pal.orange, items: [] });
+        buckets.push({ label: `Two-Stage Clean\n(${encName} +FTV)`, color: pal.orange, items: [] });
       }
 
       for (const m of filtered) {
@@ -109,8 +114,8 @@ export function SingleStageView({
           const v = effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? (cohort === 'nact' ? c.overfit_gap_nact : c.overfit_gap_cv) : (c[`${cohort}_${effMetric}` as keyof TwoStageCell] as number);
           if (v == null || Number.isNaN(v)) continue;
           buckets[4].items.push({
-            id: c.cell,
-            title: `${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
+            id: makeCellPin(encoder, c.cell),
+            title: `${encName} · ${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
             val: v,
             sub: `Params: ${fmtParams(c.n_params)} · CV Uno: ${c.cv_Uno.toFixed(3)} · NACT Uno: ${c.nact_Uno.toFixed(3)}`,
           });
@@ -207,7 +212,8 @@ export function SingleStageView({
       'End-to-End Contrastive': { color: pal.orangeDark, pts: [] },
       'Frozen + Convex Probe': { color: pal.purple, pts: [] },
     };
-    if (includeTwoStage) groups['Two-Stage Clean (+FTV)'] = { color: pal.orange, pts: [] };
+    const twoStageLabel = `Two-Stage ${encName} (+FTV)`;
+    if (includeTwoStage) groups[twoStageLabel] = { color: pal.orange, pts: [] };
 
     for (const m of filtered) {
       const isProbe = m.family === 'probe' || m.family === 'cf';
@@ -231,12 +237,13 @@ export function SingleStageView({
         const x = isParams ? Math.log10(Math.max(1, c.n_params)) : (effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? c.overfit_gap_cv : (c[`cv_${effMetric}` as keyof TwoStageCell] as number));
         const y = effMetric === 'pcr_AUC' ? c.cv_pcr_AUC : effMetric === 'overfit_gap' ? (cohort === 'nact' ? c.overfit_gap_nact : c.overfit_gap_cv) : (c[`${isParams ? cohort : 'nact'}_${effMetric}` as keyof TwoStageCell] as number);
         if (x == null || y == null || Number.isNaN(x) || Number.isNaN(y)) continue;
-        groups['Two-Stage Clean (+FTV)'].pts.push({
+        const pinId = makeCellPin(encoder, c.cell);
+        groups[twoStageLabel].pts.push({
           value: [x, y],
-          itemId: c.cell,
-          title: `${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
+          itemId: pinId,
+          title: `${encName} · ${c.branch} · ${c.aligned}+FTV · ${c.fusion} · ${c.mtl}`,
           sub: `Params: ${fmtParams(c.n_params)} · CV Uno: ${c.cv_Uno.toFixed(3)} · NACT Uno: ${c.nact_Uno.toFixed(3)}`,
-          symbolSize: pinned.includes(c.cell) ? 11 : 6.5,
+          symbolSize: pinned.includes(pinId) ? 11 : 6.5,
         });
       }
     }
@@ -276,7 +283,7 @@ export function SingleStageView({
         data: g.pts,
       })),
     };
-  }, [filtered, twoStageFtv, includeTwoStage, plotKind, cohort, effMetric, mInfo, pal, pinned, cohLabel]);
+  }, [filtered, twoStageFtv, includeTwoStage, plotKind, cohort, effMetric, mInfo, pal, pinned, cohLabel, encoder, encName]);
 
   const tableRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -354,7 +361,7 @@ export function SingleStageView({
           </div>
           <label className="control-group" style={{ cursor: 'pointer' }}>
             <input type="checkbox" checked={includeTwoStage} onChange={(e) => setIncludeTwoStage(e.target.checked)} />
-            <span className="control-label">Overlay Two-Stage (+FTV)</span>
+            <span className="control-label">Overlay Two-Stage ({encName} +FTV)</span>
           </label>
         </div>
 
@@ -366,7 +373,7 @@ export function SingleStageView({
             const id = (p as { data?: { itemId?: string } })?.data?.itemId;
             if (id) togglePin(id);
           }}
-          exportName={`midl-single-vs-two-stage-${cap}-${cohort}-${effMetric}`}
+          exportName={`midl-single-vs-two-stage-${encoder}-${cap}-${cohort}-${effMetric}`}
         />
       </div>
 

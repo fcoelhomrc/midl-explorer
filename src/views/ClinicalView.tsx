@@ -4,6 +4,8 @@ import type {
   Cohort,
   EmbeddingBranchFull,
   EmbeddingSummary,
+  EncoderId,
+  EncoderSpotlight,
   FeatureImportanceRow,
   KmDcaData,
   Manifest,
@@ -14,73 +16,68 @@ import {
   loadFeatureImportance,
   loadKmDca,
 } from '../data/loader';
-import { fmtP, getPalette, hexToRgba } from '../theme';
+import { fmtP, fmtParams, getPalette, hexToRgba } from '../theme';
 import { EChart } from '../components/EChart';
 import { FlowDiagram } from '../components/ArchitectureSvg';
 
 interface ClinicalViewProps {
   manifest: Manifest;
+  encoder: EncoderId;
   cohort: Cohort;
   showRawIds: boolean;
   dark: boolean;
 }
 
-const KM_MODELS: { key: string; name: string; rawCell: string; spec: string; colorRole: 'orange' | 'green' | 'teal' | 'muted' | 'orangeDark' | 'blue' }[] = [
-  {
-    key: 'top_sep',
-    name: 'Two-Stage Contrastive + pCR (Lead)',
-    rawCell: 'S1-H-MR__first_ftv__concat__W37',
-    spec: 'Sep Time Head + Order · Speed+ρ₁+FTV · Concat · pCR-heavy (0.3/0.7) · 2.56k wts',
-    colorRole: 'orange',
-  },
-  {
-    key: 'top_cv',
-    name: 'Two-Stage CV-Selected #1 (Leak-Free)',
-    rawCell: 'S1-P-MR__first_ftv__gated__W73',
-    spec: 'Radial Norm + Order · Speed+ρ₁+FTV · Gated · Surv-heavy (0.7/0.3) · 841 wts',
-    colorRole: 'teal',
-  },
-  {
-    key: 'top_mtl',
-    name: 'Two-Stage Dynamic MTL (Peak External)',
-    rawCell: 'S1-L-RNC__speed_ftv__concat__DWA',
-    spec: 'Radial Log-Norm + Dist · Speed+FTV · Concat · Dynamic MTL · 54.6k wts',
-    colorRole: 'green',
-  },
-  {
-    key: 'ref_pca_lin',
-    name: 'PCA-8 + Linear Ridge Cox (Control)',
-    rawCell: 'cf:CF-CTRL',
-    spec: 'Untrained PCA-8 · Speed+ρ₁+FTV+Clin · Exact Newton Ridge Cox · 11 wts',
-    colorRole: 'orangeDark',
-  },
-  {
-    key: 'ref_e2e',
-    name: 'Single-Stage Neural Baseline (End-to-End)',
-    rawCell: 'd10k:D-SURV-AUG',
-    spec: 'Single-stage Visit+Modality Gated Fusion · Raw 768D z₀+(z_last−z₀)+Clin · 3.26k wts',
-    colorRole: 'blue',
-  },
-  {
-    key: 'best_no_ftv',
-    name: 'Two-Stage Without Tumour Volume',
-    rawCell: 'S1-H-MR__dir__concat__EQ',
-    spec: 'Sep Time Head + Order · 10D MRI (no FTV) · Concat · Equal MTL (1:1)',
-    colorRole: 'muted',
-  },
-];
+type ColorRole = 'orange' | 'green' | 'teal' | 'muted' | 'orangeDark' | 'blue';
 
-const FI_MODEL_NAMES: Record<string, string> = {
-  'S1-H-MR__first_ftv__concat__W37': 'Two-Stage + pCR (Lead · S1-H-MR, Concat, W37)',
-  'S1-L-RNC__speed_ftv__concat__DWA': 'Two-Stage Dynamic MTL (Peak · S1-L-RNC, Concat, DWA)',
-  'S1-P-MR__first_ftv__gated__W73': 'CV-Selected #1 (S1-P-MR, Gated, W73)',
-  'S1-P-MR__dir_ftv__concat__W73': 'Full 10D MRI + FTV (S1-P-MR, Concat, W73)',
+interface KmModelDisplay {
+  key: string;
+  name: string;
+  rawCell: string;
+  spec: string;
+  colorRole: ColorRole;
+}
+
+const KM_ROLE_META: Record<string, { title: string; colorRole: ColorRole; order: number }> = {
+  top_sep: { title: 'Lead (Balanced Surv+pCR)', colorRole: 'orange', order: 0 },
+  top_cv: { title: 'CV-Selected #1 (Leak-Free)', colorRole: 'teal', order: 1 },
+  top_mtl: { title: 'Peak External', colorRole: 'green', order: 2 },
+  best_no_ftv: { title: 'Without Tumour Volume', colorRole: 'muted', order: 3 },
+  ref_pca_lin: { title: 'PCA-8 + Linear Control', colorRole: 'orangeDark', order: 4 },
+  ref_e2e: { title: 'Single-Stage Neural Baseline', colorRole: 'blue', order: 5 },
 };
 
-const EMB_BRANCHES = ['S1-H-MR', 'S1-L-RNC', 'S1-P-MR', 'S1-PCA'];
+const EMB_BRANCH_ORDER = ['S1-H-MR', 'S1-L-RNC', 'S1-P-MR', 'S1-PCA'];
 
-export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalViewProps) {
+function formatCellOption(
+  cellId: string,
+  manifest: Manifest,
+  spotlight: EncoderSpotlight
+): string {
+  const parts = cellId.split('__');
+  let base = cellId;
+  if (parts.length === 4) {
+    const [branch, feature, fusion, mtl] = parts;
+    const useFtv = feature.endsWith('_ftv');
+    const aligned = useFtv ? feature.slice(0, -4) : feature;
+    const b = manifest.axes.branch[branch]?.short ?? branch;
+    const al = manifest.axes.aligned[aligned]?.short ?? aligned;
+    const fu = manifest.axes.fusion[fusion]?.short ?? fusion;
+    const mt = manifest.axes.mtl[mtl]?.short ?? mtl;
+    base = `${b} · ${al}${useFtv ? '+FTV' : ''} · ${fu} · ${mt}`;
+  }
+  const tags: string[] = [];
+  if (cellId === spotlight.top_cv.cell) tags.push('CV#1');
+  if (cellId === spotlight.peak.cell) tags.push('Peak');
+  else if (cellId === spotlight.lead.cell) tags.push('Lead');
+  if (cellId === spotlight.no_ftv.cell) tags.push('No-FTV');
+  return tags.length > 0 ? `${base} [${tags.join(' / ')}]` : base;
+}
+
+export function ClinicalView({ manifest, encoder, cohort, showRawIds, dark }: ClinicalViewProps) {
   const pal = getPalette(dark);
+  const encSpec = manifest.encoders.specs[encoder];
+
   const [kmDca, setKmDca] = useState<KmDcaData | null>(null);
   const [fiData, setFiData] = useState<FeatureImportanceRow[] | null>(null);
   const [embSummary, setEmbSummary] = useState<EmbeddingSummary | null>(null);
@@ -90,35 +87,130 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
   // Interactive selectors
   const [kmModelKey, setKmModelKey] = useState<string>('top_sep');
   const [dcaModels, setDcaModels] = useState<string[]>(['top_sep', 'top_cv', 'top_mtl', 'ref_e2e', 'ref_pca_lin']);
-  const [fiModelA, setFiModelA] = useState<string>('S1-H-MR__first_ftv__concat__W37');
-  const [fiModelB, setFiModelB] = useState<string>('S1-P-MR__first_ftv__gated__W73');
+  const [fiModelA, setFiModelA] = useState<string>('');
+  const [fiModelB, setFiModelB] = useState<string>('');
   const [fiMetric, setFiMetric] = useState<'uno' | 'auc3' | 'c'>('uno');
   const [fiScope, setFiScope] = useState<'features' | 'blocks'>('features');
   const [embProj, setEmbProj] = useState<'tsne' | 'pca'>('tsne');
   const [embColor, setEmbColor] = useState<'subtype' | 'event' | 'pcr' | 'd_ftv'>('subtype');
 
   useEffect(() => {
-    loadKmDca().then(setKmDca);
-    loadFeatureImportance().then(setFiData);
-    loadEmbeddingSummary().then(setEmbSummary);
-  }, []);
+    let active = true;
+    setKmDca(null);
+    setFiData(null);
+    setEmbSummary(null);
+    setEmbFull(null);
+
+    loadKmDca(encoder).then((d) => {
+      if (active) setKmDca(d);
+    });
+    loadFeatureImportance(encoder).then((d) => {
+      if (active) setFiData(d);
+    });
+    loadEmbeddingSummary(encoder).then((d) => {
+      if (active) setEmbSummary(d);
+    });
+    return () => {
+      active = false;
+    };
+  }, [encoder]);
 
   useEffect(() => {
+    let active = true;
     setEmbFull(null);
-    loadEmbeddingBranch(embBranch).then(setEmbFull);
-  }, [embBranch]);
+    loadEmbeddingBranch(encoder, embBranch).then((d) => {
+      if (active) setEmbFull(d);
+    });
+    return () => {
+      active = false;
+    };
+  }, [encoder, embBranch]);
+
+  // Dynamic KM model display specs derived from kmDca keys & labels
+  const kmModels: KmModelDisplay[] = useMemo(() => {
+    if (!kmDca) return [];
+    const fallbackColors: ColorRole[] = ['orange', 'teal', 'green', 'muted', 'orangeDark', 'blue'];
+    return Object.entries(kmDca)
+      .map(([key, model], idx) => {
+        const meta = KM_ROLE_META[key];
+        return {
+          key,
+          name: meta ? meta.title : model.label,
+          rawCell: model.cell_id ?? key,
+          spec: model.label,
+          colorRole: meta ? meta.colorRole : fallbackColors[idx % fallbackColors.length],
+          order: meta ? meta.order : 100 + idx,
+        };
+      })
+      .sort((a, b) => a.order - b.order)
+      .map((item): KmModelDisplay => ({
+        key: item.key,
+        name: item.name,
+        rawCell: item.rawCell,
+        spec: item.spec,
+        colorRole: item.colorRole,
+      }));
+  }, [kmDca]);
+
+  useEffect(() => {
+    if (kmModels.length > 0 && !kmModels.some((m) => m.key === kmModelKey)) {
+      setKmModelKey(kmModels[0].key);
+    }
+  }, [kmModels, kmModelKey]);
+
+  // Dynamic FI dropdown options derived from unique `cell` values in fiData
+  const fiOptions: { id: string; label: string }[] = useMemo(() => {
+    if (!fiData) return [];
+    const uniqueCells = Array.from(new Set(fiData.map((r) => r.cell)));
+    return uniqueCells.map((id) => ({
+      id,
+      label: formatCellOption(id, manifest, encSpec.spotlight),
+    }));
+  }, [fiData, manifest, encSpec.spotlight]);
+
+  const fiLabelMap = useMemo(
+    () => new Map(fiOptions.map((o) => [o.id, o.label])),
+    [fiOptions]
+  );
+
+  useEffect(() => {
+    if (fiOptions.length === 0) return;
+    if (!fiOptions.some((o) => o.id === fiModelA)) {
+      setFiModelA(fiOptions[0].id);
+    }
+    if (!fiOptions.some((o) => o.id === fiModelB)) {
+      setFiModelB((fiOptions[1] ?? fiOptions[0]).id);
+    }
+  }, [fiOptions, fiModelA, fiModelB]);
+
+  const embBranches: string[] = useMemo(() => {
+    if (!embSummary) return EMB_BRANCH_ORDER;
+    const keys = Object.keys(embSummary.branches);
+    const ordered = EMB_BRANCH_ORDER.filter((b) => keys.includes(b));
+    const extras = keys.filter((b) => !EMB_BRANCH_ORDER.includes(b));
+    return [...ordered, ...extras];
+  }, [embSummary]);
+
+  useEffect(() => {
+    if (embBranches.length > 0 && !embBranches.includes(embBranch)) {
+      setEmbBranch(embBranches[0]);
+    }
+  }, [embBranches, embBranch]);
 
   const kmCohKey = cohort === 'nact' ? 'nact' : 'ispy1_cv';
   const embCohKey = cohort === 'nact' ? 'nact' : 'ispy1_oof';
   const cohTitle = cohort === 'nact' ? 'External NACT-Pilot (n = 64, 24 events)' : 'Internal I-SPY 1 CV (n = 200)';
 
-  const roleColor = (role: (typeof KM_MODELS)[number]['colorRole']) => pal[role];
+  const roleColor = (role: ColorRole) => pal[role];
 
   // ------------------------- KM Chart -------------------------
   const kmOption: EChartsCoreOption | null = useMemo(() => {
     if (!kmDca || !kmDca[kmModelKey]) return null;
     const c = kmDca[kmModelKey].cohorts[kmCohKey];
     const buildCurve = (years: number[], vals: number[]) => years.map((y, i) => [y, vals[i]]);
+
+    const lowName = `Low risk (n=${c.km_low.n}, ${c.km_low.events} ev)`;
+    const highName = `High risk (n=${c.km_high.n}, ${c.km_high.events} ev)`;
 
     return {
       backgroundColor: 'transparent',
@@ -130,11 +222,14 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
         formatter: (items: { seriesName: string; value: [number, number] }[]) => {
           const valid = items.filter((it) => !it.seriesName.includes('CI'));
           if (!valid.length) return '';
-          return [`<b>${valid[0].value[0].toFixed(2)} years</b>`, ...valid.map((it) => `${it.seriesName}: <b>${(it.value[1] * 100).toFixed(1)}%</b>`)].join('<br/>');
+          return [
+            `<b>${valid[0].value[0].toFixed(2)} years</b>`,
+            ...valid.map((it) => `${it.seriesName}: <b>${(it.value[1] * 100).toFixed(1)}%</b>`),
+          ].join('<br/>');
         },
       },
-      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 11 } },
-      grid: { left: 54, right: 20, top: 40, bottom: 48 },
+      legend: { top: 0, left: 0, right: 56, data: [lowName, highName], textStyle: { color: pal.ink2, fontSize: 11 } },
+      grid: { left: 54, right: 20, top: 54, bottom: 48 },
       xAxis: {
         type: 'value',
         name: 'Years since first scan',
@@ -157,7 +252,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       },
       series: [
         {
-          name: `Low risk (n=${c.km_low.n}, ${c.km_low.events} ev)`,
+          name: lowName,
           type: 'line',
           step: 'end',
           symbol: 'none',
@@ -184,7 +279,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
           data: buildCurve(c.km_low.years, c.km_low.ci_hi),
         },
         {
-          name: `High risk (n=${c.km_high.n}, ${c.km_high.events} ev)`,
+          name: highName,
           type: 'line',
           step: 'end',
           symbol: 'none',
@@ -216,8 +311,10 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
 
   // ------------------------- DCA Chart -------------------------
   const dcaOption: EChartsCoreOption | null = useMemo(() => {
-    if (!kmDca) return null;
-    const refDca = kmDca.top_sep.cohorts[kmCohKey].dca_3y;
+    if (!kmDca || kmModels.length === 0) return null;
+    const refEntry = kmDca[kmModelKey] ?? kmDca[kmModels[0].key];
+    if (!refEntry) return null;
+    const refDca = refEntry.cohorts[kmCohKey].dca_3y;
     const thr = refDca.thresholds;
     const ymax = Math.max(0.32, refDca.event_rate_km + 0.05);
 
@@ -240,7 +337,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       },
     ];
 
-    for (const m of KM_MODELS) {
+    for (const m of kmModels) {
       if (!dcaModels.includes(m.key) || !kmDca[m.key]) continue;
       const d = kmDca[m.key].cohorts[kmCohKey].dca_3y;
       const col = roleColor(m.colorRole);
@@ -261,8 +358,8 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: pal.surface, borderColor: pal.axis, textStyle: { color: pal.ink, fontSize: 11.5 } },
-      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 10.5 } },
-      grid: { left: 54, right: 20, top: 56, bottom: 48 },
+      legend: { top: 0, left: 0, right: 58, textStyle: { color: pal.ink2, fontSize: 10.5 } },
+      grid: { left: 54, right: 20, top: 72, bottom: 48 },
       xAxis: {
         type: 'value',
         name: '3-year recurrence risk threshold (pₜ)',
@@ -285,11 +382,11 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       },
       series,
     };
-  }, [kmDca, dcaModels, kmCohKey, kmModelKey, pal]);
+  }, [kmDca, kmModels, dcaModels, kmCohKey, kmModelKey, pal]);
 
   // ------------------------- Feature Importance Chart -------------------------
   const fiOption: EChartsCoreOption | null = useMemo(() => {
-    if (!fiData) return null;
+    if (!fiData || !fiModelA || !fiModelB) return null;
     const isBlock = fiScope === 'blocks';
     const subA = fiData.filter((r) => r.cell === fiModelA && r.cohort === kmCohKey && (isBlock ? r.domain === 'Block' : r.domain !== 'Block'));
     const subB = fiData.filter((r) => r.cell === fiModelB && r.cohort === kmCohKey && (isBlock ? r.domain === 'Block' : r.domain !== 'Block'));
@@ -300,7 +397,13 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
     const mapA = new Map(subA.map((r) => [r.feature, r]));
     const mapB = new Map(subB.map((r) => [r.feature, r]));
     const allFeats = Array.from(new Set([...subA.map((r) => r.feature), ...subB.map((r) => r.feature)]));
-    allFeats.sort((a, b) => (mapA.get(a) ? getVal(mapA.get(a)!) : -1) - (mapA.get(b) ? getVal(mapB.get(b)!) : -1));
+    const sortScore = (feat: string) => {
+      const aRow = mapA.get(feat);
+      if (aRow) return getVal(aRow);
+      const bRow = mapB.get(feat);
+      return bRow ? getVal(bRow) : -1;
+    };
+    allFeats.sort((a, b) => sortScore(a) - sortScore(b));
 
     const mLabel = fiMetric === 'uno' ? "Δ Uno's C" : fiMetric === 'auc3' ? 'Δ 3-year AUC' : "Δ Harrell's C";
     return {
@@ -330,7 +433,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       },
       series: [
         {
-          name: FI_MODEL_NAMES[fiModelA] ?? fiModelA,
+          name: fiLabelMap.get(fiModelA) ?? fiModelA,
           type: 'bar',
           barMaxWidth: 16,
           itemStyle: { color: pal.orange, borderRadius: 2 },
@@ -338,7 +441,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
           markLine: { silent: true, symbol: 'none', data: [{ xAxis: 0, lineStyle: { color: pal.ink, width: 1.2 } }] },
         },
         {
-          name: FI_MODEL_NAMES[fiModelB] ?? fiModelB,
+          name: fiLabelMap.get(fiModelB) ?? fiModelB,
           type: 'bar',
           barMaxWidth: 16,
           itemStyle: { color: pal.blue, borderRadius: 2 },
@@ -346,7 +449,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
         },
       ],
     };
-  }, [fiData, fiModelA, fiModelB, fiMetric, fiScope, kmCohKey, pal]);
+  }, [fiData, fiModelA, fiModelB, fiLabelMap, fiMetric, fiScope, kmCohKey, pal]);
 
   // ------------------------- Embedding 2D Map + Alignment Bars -------------------------
   const embScatterOption: EChartsCoreOption | null = useMemo(() => {
@@ -443,7 +546,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
 
   const embBarOption: EChartsCoreOption | null = useMemo(() => {
     if (!embSummary) return null;
-    const rev = [...EMB_BRANCHES].reverse();
+    const rev = [...embBranches].reverse();
     const labels = rev.map((b) => manifest.axes.branch[b]?.short ?? b);
     const ftvR = rev.map((b) => {
       const v = embSummary.branches[b]?.cohorts[embCohKey]?.continuous_corrs['Δlog FTV']?.speed_r;
@@ -492,11 +595,13 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
         },
       ],
     };
-  }, [embSummary, embCohKey, manifest, pal]);
+  }, [embSummary, embBranches, embCohKey, manifest, pal]);
 
-  const activeKmMeta = KM_MODELS.find((m) => m.key === kmModelKey)!;
-  const activeKmStats = kmDca?.[kmModelKey]?.cohorts[kmCohKey];
+  const activeKmMeta = kmModels.find((m) => m.key === kmModelKey) ?? kmModels[0];
+  const activeKmStats = activeKmMeta ? kmDca?.[activeKmMeta.key]?.cohorts[kmCohKey] : undefined;
   const activeEmbStats = embSummary?.branches[embBranch]?.cohorts[embCohKey];
+  const leadSp = encSpec.spotlight.lead;
+  const cvSp = encSpec.spotlight.top_cv;
 
   return (
     <div>
@@ -504,61 +609,69 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">1. Risk Stratification (Kaplan–Meier) & 3-Year Decision Curve Analysis</h3>
+            <h3 className="card-title">
+              1. Risk Stratification (Kaplan–Meier) &amp; 3-Year Decision Curve Analysis · {encSpec.name}
+            </h3>
             <p className="card-sub">
-              Showing <strong>{cohTitle}</strong>. Switch models below to compare leak-free CV-selected #1, Lead, Peak External, PCA-Linear, and Single-Stage Neural directly.
+              Showing <strong>{cohTitle}</strong> on frozen <strong>{encSpec.short}</strong> features. Switch models below to compare leak-free CV-selected #1, Lead, Peak External, PCA-Linear, and Single-Stage Neural directly.
             </p>
           </div>
-          <div className="control-group">
-            <span className="control-label">KM Model:</span>
-            <select value={kmModelKey} onChange={(e) => setKmModelKey(e.target.value)}>
-              {KM_MODELS.map((m) => (
-                <option key={m.key} value={m.key}>{m.name}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="verdict-box" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.5rem' }}>
-          <div>
-            <strong>{activeKmMeta.name}</strong> — {activeKmMeta.spec}
-            {showRawIds && <span className="mono" style={{ marginLeft: 8, color: 'var(--muted)' }}>({activeKmMeta.rawCell})</span>}
-          </div>
-          {activeKmStats && (
-            <div className="tabular" style={{ fontWeight: 600 }}>
-              HR = {activeKmStats.hr_high_vs_low.hr.toFixed(2)} ({activeKmStats.hr_high_vs_low.ci_lo.toFixed(2)}–{activeKmStats.hr_high_vs_low.ci_hi.toFixed(2)}) · Log-rank {fmtP(activeKmStats.logrank.p)}
+          {kmModels.length > 0 && (
+            <div className="control-group">
+              <span className="control-label">KM Model:</span>
+              <select value={kmModelKey} onChange={(e) => setKmModelKey(e.target.value)}>
+                {kmModels.map((m) => (
+                  <option key={m.key} value={m.key}>{m.name}</option>
+                ))}
+              </select>
             </div>
           )}
         </div>
 
-        <div className="controls-row">
-          <span className="control-label">Overlay on Decision Curve:</span>
-          <div className="chip-wrap">
-            {KM_MODELS.map((m) => {
-              const on = dcaModels.includes(m.key);
-              return (
-                <button
-                  key={m.key}
-                  type="button"
-                  className={`chip ${on ? 'on' : ''}`}
-                  onClick={() =>
-                    setDcaModels(on ? dcaModels.filter((k) => k !== m.key) : [...dcaModels, m.key])
-                  }
-                >
-                  {m.name}
-                </button>
-              );
-            })}
+        {activeKmMeta && (
+          <div className="verdict-box" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.5rem' }}>
+            <div>
+              <strong>{activeKmMeta.name}</strong> — {activeKmMeta.spec}
+              {showRawIds && <span className="mono" style={{ marginLeft: 8, color: 'var(--muted)' }}>({activeKmMeta.rawCell})</span>}
+            </div>
+            {activeKmStats && (
+              <div className="tabular" style={{ fontWeight: 600 }}>
+                HR = {activeKmStats.hr_high_vs_low.hr.toFixed(2)} ({activeKmStats.hr_high_vs_low.ci_lo.toFixed(2)}–{activeKmStats.hr_high_vs_low.ci_hi.toFixed(2)}) · Log-rank {fmtP(activeKmStats.logrank.p)}
+              </div>
+            )}
           </div>
-        </div>
+        )}
+
+        {kmModels.length > 0 && (
+          <div className="controls-row">
+            <span className="control-label">Overlay on Decision Curve:</span>
+            <div className="chip-wrap">
+              {kmModels.map((m) => {
+                const on = dcaModels.includes(m.key);
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    className={`chip ${on ? 'on' : ''}`}
+                    onClick={() =>
+                      setDcaModels(on ? dcaModels.filter((k) => k !== m.key) : [...dcaModels, m.key])
+                    }
+                  >
+                    {m.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {kmOption && dcaOption ? (
           <div className="grid-2">
-            <EChart option={kmOption} height={370} dark={dark} exportName={`midl-km-${kmModelKey}-${kmCohKey}`} />
-            <EChart option={dcaOption} height={370} dark={dark} exportName={`midl-dca-${kmCohKey}`} />
+            <EChart option={kmOption} height={370} dark={dark} exportName={`midl-${encoder}-km-${kmModelKey}-${kmCohKey}`} />
+            <EChart option={dcaOption} height={370} dark={dark} exportName={`midl-${encoder}-dca-${kmCohKey}`} />
           </div>
         ) : (
-          <div className="loading-box">Loading Kaplan–Meier & Decision Curve curves…</div>
+          <div className="loading-box">Loading {encSpec.name} Kaplan–Meier &amp; Decision Curve curves…</div>
         )}
 
         {activeKmStats && (
@@ -592,34 +705,38 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">2. Held-Out Permutation Feature Importance (25 folds × 20 permutations)</h3>
+            <h3 className="card-title">
+              2. Held-Out Permutation Feature Importance · {encSpec.name} (25 folds × 20 permutations)
+            </h3>
             <p className="card-sub">
-              Compare what drives predictions across any two precomputed models—separating MRI tumour volumes, clinical pathology, and learned contrastive MRI features.
+              Compare what drives predictions across any two precomputed {encSpec.name} models—separating MRI tumour volumes, clinical pathology, and learned contrastive MRI features.
             </p>
           </div>
-          <div className="controls-row" style={{ marginBottom: 0 }}>
-            <select value={fiModelA} onChange={(e) => setFiModelA(e.target.value)}>
-              {Object.entries(FI_MODEL_NAMES).map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
-            </select>
-            <span style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>vs</span>
-            <select value={fiModelB} onChange={(e) => setFiModelB(e.target.value)}>
-              {Object.entries(FI_MODEL_NAMES).map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
-            </select>
-            <div className="seg-group">
-              <button type="button" className={`seg-btn ${fiScope === 'features' ? 'active' : ''}`} onClick={() => setFiScope('features')}>Features</button>
-              <button type="button" className={`seg-btn ${fiScope === 'blocks' ? 'active' : ''}`} onClick={() => setFiScope('blocks')}>Blocks</button>
+          {fiOptions.length > 0 && (
+            <div className="controls-row" style={{ marginBottom: 0 }}>
+              <select value={fiModelA} onChange={(e) => setFiModelA(e.target.value)}>
+                {fiOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+              </select>
+              <span style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>vs</span>
+              <select value={fiModelB} onChange={(e) => setFiModelB(e.target.value)}>
+                {fiOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+              </select>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${fiScope === 'features' ? 'active' : ''}`} onClick={() => setFiScope('features')}>Features</button>
+                <button type="button" className={`seg-btn ${fiScope === 'blocks' ? 'active' : ''}`} onClick={() => setFiScope('blocks')}>Blocks</button>
+              </div>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${fiMetric === 'uno' ? 'active' : ''}`} onClick={() => setFiMetric('uno')}>ΔUno</button>
+                <button type="button" className={`seg-btn ${fiMetric === 'auc3' ? 'active' : ''}`} onClick={() => setFiMetric('auc3')}>Δ3y AUC</button>
+                <button type="button" className={`seg-btn ${fiMetric === 'c' ? 'active' : ''}`} onClick={() => setFiMetric('c')}>ΔHarrell C</button>
+              </div>
             </div>
-            <div className="seg-group">
-              <button type="button" className={`seg-btn ${fiMetric === 'uno' ? 'active' : ''}`} onClick={() => setFiMetric('uno')}>ΔUno</button>
-              <button type="button" className={`seg-btn ${fiMetric === 'auc3' ? 'active' : ''}`} onClick={() => setFiMetric('auc3')}>Δ3y AUC</button>
-              <button type="button" className={`seg-btn ${fiMetric === 'c' ? 'active' : ''}`} onClick={() => setFiMetric('c')}>ΔHarrell C</button>
-            </div>
-          </div>
+          )}
         </div>
         {fiOption ? (
-          <EChart option={fiOption} height={fiScope === 'blocks' ? 230 : 380} dark={dark} exportName={`midl-fi-${kmCohKey}-${fiMetric}`} />
+          <EChart option={fiOption} height={fiScope === 'blocks' ? 230 : 380} dark={dark} exportName={`midl-${encoder}-fi-${kmCohKey}-${fiMetric}`} />
         ) : (
-          <div className="loading-box">Loading feature importance…</div>
+          <div className="loading-box">Loading {encSpec.name} feature importance…</div>
         )}
       </div>
 
@@ -627,16 +744,18 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">3. Unsupervised Stage-1 Embedding Biology (Loaded Per Branch on Demand)</h3>
+            <h3 className="card-title">
+              3. Unsupervised Stage-1 Embedding Biology · {encSpec.name} (Loaded Per Branch on Demand)
+            </h3>
             <p className="card-sub">
-              Between-patient contrast does not cluster clinical receptor subtypes (probe AUC ≈ 0.50), but within-patient temporal contrast discovers anatomical tumour shrinkage (|r| ≈ 0.60 vs 0.04 for PCA-8).
+              Between-patient contrast does not cluster clinical receptor subtypes (probe AUC ≈ 0.50), while within-patient temporal contrast discovers anatomical tumour shrinkage across all 5 frozen backbones.
             </p>
           </div>
           <div className="controls-row" style={{ marginBottom: 0 }}>
             <div className="control-group">
               <span className="control-label">Branch:</span>
               <select value={embBranch} onChange={(e) => setEmbBranch(e.target.value)}>
-                {EMB_BRANCHES.map((b) => (
+                {embBranches.map((b) => (
                   <option key={b} value={b}>{manifest.axes.branch[b]?.name ?? b}</option>
                 ))}
               </select>
@@ -667,44 +786,44 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
 
         <div className="grid-2">
           {embScatterOption ? (
-            <EChart option={embScatterOption} height={360} dark={dark} exportName={`midl-emb-${embBranch}-${embProj}-${embCohKey}`} />
+            <EChart option={embScatterOption} height={360} dark={dark} exportName={`midl-${encoder}-emb-${embBranch}-${embProj}-${embCohKey}`} />
           ) : (
-            <div className="loading-box">Fetching {embBranch} embedding coordinates (20 KB)…</div>
+            <div className="loading-box">Fetching {encSpec.name} {embBranch} embedding coordinates (20 KB)…</div>
           )}
           {embBarOption ? (
-            <EChart option={embBarOption} height={360} dark={dark} exportName={`midl-emb-align-${embCohKey}`} />
+            <EChart option={embBarOption} height={360} dark={dark} exportName={`midl-${encoder}-emb-align-${embCohKey}`} />
           ) : (
-            <div className="loading-box">Loading embedding summary…</div>
+            <div className="loading-box">Loading {encSpec.name} embedding summary…</div>
           )}
         </div>
       </div>
 
       {/* Section 4: Expandable Architecture Diagrams */}
       <details className="spec-drawer">
-        <summary>Expand exact pipeline architecture diagrams (Two-Stage vs PCA-Linear vs Single-Stage Neural)</summary>
+        <summary>Expand exact pipeline architecture diagrams ({encSpec.name} Two-Stage vs PCA-Linear vs Single-Stage Neural)</summary>
         <div style={{ marginTop: '0.6rem' }}>
           <FlowDiagram
-            title="Two-Stage Contrastive + pCR (Lead) — S1-H-MR · Speed+ρ₁+FTV · Concat · pCR-heavy (2,561 weights)"
+            title={`${encSpec.name} Lead — ${formatCellOption(leadSp.cell, manifest, encSpec.spotlight)} (${fmtParams(leadSp.n_params)} weights)`}
             accent={pal.orange}
             dark={dark}
             boxes={[
-              { head: 'Frozen MRI Scans', sub: '2–4 scans × 768D\nMedDINOv3 crops', tint: 'neutral' },
-              { head: 'Stage 1 (Frozen)', sub: 'Separate time head\nOrder ranking (unlabeled)', tint: 'orange' },
+              { head: 'Frozen MRI Scans', sub: `2–4 scans × 768D\n${encSpec.name} crops`, tint: 'neutral' },
+              { head: 'Stage 1 (Frozen)', sub: 'Temporal contrastive\n(unlabeled ordering)', tint: 'orange' },
               { head: 'MRI + Clinical', sub: 'Speed, ρ₁, FTV₀, FTV_last\n+ ER, PR, HER2, age', tint: 'neutral' },
-              { head: 'Concatenate MLP', sub: '11D → 2,561 weights\nRidge Cox + dropout', tint: 'blue' },
-              { head: 'Dual Heads', sub: 'Recurrence (0.3)\n+ pCR AUC (0.7)', tint: 'green' },
+              { head: 'Stage-2 MLP', sub: `${fmtParams(leadSp.n_params)} weights\nRidge Cox + dropout`, tint: 'blue' },
+              { head: 'Dual Heads', sub: 'Recurrence risk\n+ auxiliary pCR AUC', tint: 'green' },
             ]}
           />
           <FlowDiagram
-            title="Two-Stage CV-Selected #1 (Leak-Free) — S1-P-MR · Speed+ρ₁+FTV · Gated · Surv-heavy (841 weights)"
+            title={`${encSpec.name} CV-Selected #1 (Leak-Free) — ${formatCellOption(cvSp.cell, manifest, encSpec.spotlight)} (${fmtParams(cvSp.n_params)} weights)`}
             accent={pal.teal}
             dark={dark}
             boxes={[
-              { head: 'Frozen MRI Scans', sub: '2–4 scans × 768D\nMedDINOv3 crops', tint: 'neutral' },
-              { head: 'Stage 1 (Frozen)', sub: 'Radial norm r\nOrder ranking (unlabeled)', tint: 'orange' },
-              { head: 'MRI + Clinical', sub: 'Speed, ρ₁, FTV₀, FTV_last\n+ ER, PR, HER2, age', tint: 'neutral' },
-              { head: 'Gated Fusion', sub: '11D → 841 weights\nLearned modality gate', tint: 'blue' },
-              { head: 'Dual Heads', sub: 'Recurrence (0.7)\n+ pCR AUC (0.3)', tint: 'green' },
+              { head: 'Frozen MRI Scans', sub: `2–4 scans × 768D\n${encSpec.name} crops`, tint: 'neutral' },
+              { head: 'Stage 1 (Frozen)', sub: 'Selected strictly by\nI-SPY 1 outer CV', tint: 'orange' },
+              { head: 'MRI + Clinical', sub: 'Compact MRI + FTV\n+ ER, PR, HER2, age', tint: 'neutral' },
+              { head: 'Stage-2 Fusion', sub: `${fmtParams(cvSp.n_params)} weights\nCV Uno ${cvSp.cv_Uno.toFixed(3)}`, tint: 'blue' },
+              { head: 'External Eval', sub: `NACT Uno ${cvSp.nact_Uno.toFixed(3)}\n(leak-free selection)`, tint: 'green' },
             ]}
           />
           <FlowDiagram
@@ -712,7 +831,7 @@ export function ClinicalView({ manifest, cohort, showRawIds, dark }: ClinicalVie
             accent={pal.orangeDark}
             dark={dark}
             boxes={[
-              { head: 'Frozen MRI Scans', sub: '2–4 scans × 768D\nMedDINOv3 crops', tint: 'neutral' },
+              { head: 'Frozen MRI Scans', sub: '2–4 scans × 768D\nReference crops', tint: 'neutral' },
               { head: 'Untrained PCA-8', sub: 'Top 8 principal axes\n(0 trained weights)', tint: 'neutral' },
               { head: '11D Vector', sub: 'MRI speed, ρ₁ (2D)\n+ Clin & FTV (9D)', tint: 'neutral' },
               { head: 'Linear Ridge Cox', sub: 'Exact Newton solver\n11 weights total', tint: 'blue' },

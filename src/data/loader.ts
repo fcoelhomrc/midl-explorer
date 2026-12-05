@@ -2,6 +2,8 @@ import type {
   Cohort,
   EmbeddingBranchFull,
   EmbeddingSummary,
+  EncoderId,
+  EncodersBundle,
   FeatureImportanceRow,
   FilterState,
   KmDcaData,
@@ -13,6 +15,46 @@ import type {
   TimeAucRow,
   TwoStageCell,
 } from '../types';
+
+export const ENCODER_IDS: readonly EncoderId[] = [
+  'omnirad',
+  'mricore',
+  'curia2',
+  'meddinov3',
+  'dinov3',
+] as const;
+
+export function isEncoderId(v: string | null | undefined): v is EncoderId {
+  return v != null && (ENCODER_IDS as readonly string[]).includes(v);
+}
+
+export function makeCellPin(encoder: EncoderId, cell: string): string {
+  return `enc:${encoder}:${cell}`;
+}
+
+export function parseCellPin(
+  id: string,
+  defaultEncoder: EncoderId = 'meddinov3'
+): { encoder: EncoderId; cell: string } | null {
+  if (!id || id.startsWith('ref:') || id.startsWith('study:')) return null;
+  if (id.startsWith('enc:')) {
+    const rest = id.slice(4);
+    const sep = rest.indexOf(':');
+    if (sep > 0) {
+      const enc = rest.slice(0, sep);
+      const cell = rest.slice(sep + 1);
+      if (isEncoderId(enc) && cell) return { encoder: enc, cell };
+    }
+    return null;
+  }
+  return { encoder: defaultEncoder, cell: id };
+}
+
+export function normalizePin(id: string, defaultEncoder: EncoderId = 'meddinov3'): string {
+  if (id.startsWith('ref:') || id.startsWith('study:')) return id;
+  const parsed = parseCellPin(id, defaultEncoder);
+  return parsed ? makeCellPin(parsed.encoder, parsed.cell) : id;
+}
 
 const cache = new Map<string, Promise<unknown>>();
 
@@ -89,8 +131,12 @@ export function loadManifest(): Promise<Manifest> {
   return fetchCached('./data/manifest.json', (r) => r.json());
 }
 
-export function loadCells(): Promise<TwoStageCell[]> {
-  return fetchCached('./data/two_stage/cells.csv', async (r) => {
+export function loadEncodersSummary(): Promise<EncodersBundle> {
+  return fetchCached('./data/encoders/summary.json', (r) => r.json());
+}
+
+export function loadCells(encoder: EncoderId): Promise<TwoStageCell[]> {
+  return fetchCached(`./data/two_stage/${encoder}/cells.csv`, async (r) => {
     const raw = parseCsv(await r.text());
     return raw.map((d) => ({
       cell: d.cell,
@@ -137,8 +183,13 @@ export function loadCells(): Promise<TwoStageCell[]> {
   });
 }
 
-export function loadTimeAuc(): Promise<TimeAucRow[]> {
-  return fetchCached('./data/two_stage/time_auc.csv', async (r) => {
+export async function loadAllEncoderCells(order: EncoderId[]): Promise<Record<EncoderId, TwoStageCell[]>> {
+  const entries = await Promise.all(order.map(async (enc) => [enc, await loadCells(enc)] as const));
+  return Object.fromEntries(entries) as Record<EncoderId, TwoStageCell[]>;
+}
+
+export function loadTimeAuc(encoder: EncoderId): Promise<TimeAucRow[]> {
+  return fetchCached(`./data/two_stage/${encoder}/time_auc.csv`, async (r) => {
     const raw = parseCsv(await r.text());
     return raw.map((d) => ({
       cell: d.cell,
@@ -152,8 +203,8 @@ export function loadTimeAuc(): Promise<TimeAucRow[]> {
   });
 }
 
-export function loadScaleTrace(): Promise<ScaleTraceRow[]> {
-  return fetchCached('./data/two_stage/scale_trace.csv', async (r) => {
+export function loadScaleTrace(encoder: EncoderId): Promise<ScaleTraceRow[]> {
+  return fetchCached(`./data/two_stage/${encoder}/scale_trace.csv`, async (r) => {
     const raw = parseCsv(await r.text());
     return raw.map((d) => ({
       cell: d.cell,
@@ -173,12 +224,12 @@ export function loadScaleTrace(): Promise<ScaleTraceRow[]> {
   });
 }
 
-export function loadKmDca(): Promise<KmDcaData> {
-  return fetchCached('./data/two_stage/km_dca.json', (r) => r.json());
+export function loadKmDca(encoder: EncoderId): Promise<KmDcaData> {
+  return fetchCached(`./data/two_stage/${encoder}/km_dca.json`, (r) => r.json());
 }
 
-export function loadFeatureImportance(): Promise<FeatureImportanceRow[]> {
-  return fetchCached('./data/two_stage/feature_importance.csv', async (r) => {
+export function loadFeatureImportance(encoder: EncoderId): Promise<FeatureImportanceRow[]> {
+  return fetchCached(`./data/two_stage/${encoder}/feature_importance.csv`, async (r) => {
     const raw = parseCsv(await r.text());
     return raw.map((d) => ({
       cell: d.cell,
@@ -195,12 +246,12 @@ export function loadFeatureImportance(): Promise<FeatureImportanceRow[]> {
   });
 }
 
-export function loadEmbeddingSummary(): Promise<EmbeddingSummary> {
-  return fetchCached('./data/two_stage/embeddings_summary.json', (r) => r.json());
+export function loadEmbeddingSummary(encoder: EncoderId): Promise<EmbeddingSummary> {
+  return fetchCached(`./data/two_stage/${encoder}/embeddings_summary.json`, (r) => r.json());
 }
 
-export function loadEmbeddingBranch(branch: string): Promise<EmbeddingBranchFull> {
-  return fetchCached(`./data/two_stage/embeddings/${branch}.json`, (r) => r.json());
+export function loadEmbeddingBranch(encoder: EncoderId, branch: string): Promise<EmbeddingBranchFull> {
+  return fetchCached(`./data/two_stage/${encoder}/embeddings/${branch}.json`, (r) => r.json());
 }
 
 export function loadStudyModels(): Promise<StudyModel[]> {
@@ -306,6 +357,7 @@ export function statsOf(vals: number[]): { n: number; mean: number; median: numb
 
 export interface UrlAppState {
   tab: TabId;
+  encoder: EncoderId;
   cohort: Cohort;
   metric: MetricKey;
   pinned: string[];
@@ -316,9 +368,17 @@ export function readUrlState(): Partial<UrlAppState> {
   const sp = new URLSearchParams(window.location.search);
   const out: Partial<UrlAppState> = {};
   const tab = sp.get('tab');
-  if (tab === 'workbench' || tab === 'clinical' || tab === 'benchmarks' || tab === 'curation') {
+  if (
+    tab === 'workbench' ||
+    tab === 'encoders' ||
+    tab === 'clinical' ||
+    tab === 'benchmarks' ||
+    tab === 'curation'
+  ) {
     out.tab = tab;
   }
+  const enc = sp.get('enc');
+  if (isEncoderId(enc)) out.encoder = enc;
   const cohort = sp.get('cohort');
   if (cohort === 'nact' || cohort === 'cv') out.cohort = cohort;
   const metric = sp.get('metric');
@@ -326,7 +386,16 @@ export function readUrlState(): Partial<UrlAppState> {
     out.metric = metric as MetricKey;
   }
   const pinned = sp.get('pin');
-  if (pinned) out.pinned = pinned.split(',').filter(Boolean);
+  if (pinned) {
+    out.pinned = Array.from(
+      new Set(
+        pinned
+          .split(',')
+          .filter(Boolean)
+          .map((id) => normalizePin(id))
+      )
+    );
+  }
 
   const def = defaultFilters();
   const f: FilterState = { ...def };
@@ -347,6 +416,7 @@ export function readUrlState(): Partial<UrlAppState> {
 export function writeUrlState(state: UrlAppState): void {
   const sp = new URLSearchParams();
   sp.set('tab', state.tab);
+  sp.set('enc', state.encoder);
   sp.set('cohort', state.cohort);
   sp.set('metric', state.metric);
   if (state.pinned.length > 0) sp.set('pin', state.pinned.join(','));

@@ -1,7 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts/core';
-import type { AxisKey, Cohort, Manifest, StudyModel, TimeAucRow, TwoStageCell } from '../types';
-import { loadStudyModels, loadTimeAuc, statsOf } from '../data/loader';
+import type {
+  AxisKey,
+  Cohort,
+  EncoderId,
+  Manifest,
+  StudyModel,
+  TimeAucRow,
+  TwoStageCell,
+} from '../types';
+import {
+  loadCells,
+  loadStudyModels,
+  loadTimeAuc,
+  makeCellPin,
+  parseCellPin,
+  statsOf,
+} from '../data/loader';
 import { getPalette } from '../theme';
 import { EChart } from '../components/EChart';
 import {
@@ -14,6 +29,7 @@ import {
 
 interface CurationViewProps {
   manifest: Manifest;
+  encoder: EncoderId;
   cells: TwoStageCell[];
   cohort: Cohort;
   pinned: string[];
@@ -38,6 +54,7 @@ interface AxisScoreRow {
 
 export function CurationView({
   manifest,
+  encoder,
   cells,
   cohort,
   pinned,
@@ -47,77 +64,196 @@ export function CurationView({
   dark,
 }: CurationViewProps) {
   const pal = getPalette(dark);
-  const [timeAuc, setTimeAuc] = useState<TimeAucRow[] | null>(null);
+  const encSpec = manifest.encoders.specs[encoder];
+
+  const [cellsByEnc, setCellsByEnc] = useState<Partial<Record<EncoderId, TwoStageCell[]>>>(() => ({
+    [encoder]: cells,
+  }));
+  const [timeAucByEnc, setTimeAucByEnc] = useState<Partial<Record<EncoderId, TimeAucRow[]>>>({});
   const [studyModels, setStudyModels] = useState<StudyModel[] | null>(null);
 
+  // Keep active encoder's cells synced into the local map without re-fetching
   useEffect(() => {
-    loadTimeAuc().then(setTimeAuc);
-    if (pinned.some((p) => p.startsWith('study:'))) {
-      loadStudyModels().then(setStudyModels);
-    }
-  }, [pinned]);
+    setCellsByEnc((prev) => (prev[encoder] === cells ? prev : { ...prev, [encoder]: cells }));
+  }, [encoder, cells]);
 
-  // Resolve pinned IDs (two-stage cells, references, or study models) into unified rows
+  // Determine all encoders needed to resolve every pinned model + active encoder
+  const neededEncoders: EncoderId[] = useMemo(() => {
+    const set = new Set<EncoderId>([encoder]);
+    for (const id of pinned) {
+      const parsed = parseCellPin(id, manifest.default_encoder);
+      if (parsed) set.add(parsed.encoder);
+    }
+    return Array.from(set);
+  }, [pinned, encoder, manifest.default_encoder]);
+
+  // Lazy-load cells & time_auc for every referenced encoder (cached in loader.ts)
+  useEffect(() => {
+    let active = true;
+
+    Promise.all(
+      neededEncoders.map(async (enc) => {
+        const [encCells, encAuc] = await Promise.all([loadCells(enc), loadTimeAuc(enc)]);
+        return { enc, encCells, encAuc };
+      })
+    ).then((results) => {
+      if (!active) return;
+      setCellsByEnc((prev) => {
+        const next = { ...prev };
+        for (const r of results) next[r.enc] = r.encCells;
+        return next;
+      });
+      setTimeAucByEnc((prev) => {
+        const next = { ...prev };
+        for (const r of results) next[r.enc] = r.encAuc;
+        return next;
+      });
+    });
+
+    if (pinned.some((p) => p.startsWith('study:'))) {
+      loadStudyModels().then((sm) => {
+        if (active) setStudyModels(sm);
+      });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [neededEncoders, pinned]);
+
+  // Resolve pinned IDs (cross-encoder two-stage cells, references, or study models) into unified rows
   const pinnedRows: UnifiedModelRow[] = useMemo(() => {
-    const cellMap = new Map(cells.map((c) => [c.cell, c]));
     const refMap = new Map(manifest.references.map((r) => [r.id, r]));
     const studyMap = new Map((studyModels ?? []).map((s) => [`study:${s.cap}:${s.model}`, s]));
+    const cellMaps = new Map<EncoderId, Map<string, TwoStageCell>>();
+    for (const [enc, list] of Object.entries(cellsByEnc) as [EncoderId, TwoStageCell[] | undefined][]) {
+      if (list) cellMaps.set(enc, new Map(list.map((c) => [c.cell, c])));
+    }
 
     const out: UnifiedModelRow[] = [];
     for (const id of pinned) {
-      if (cellMap.has(id)) out.push(cellToUnified(cellMap.get(id)!, manifest));
-      else if (refMap.has(id)) out.push(refToUnified(refMap.get(id)!));
-      else if (studyMap.has(id)) out.push(studyToUnified(studyMap.get(id)!));
+      if (refMap.has(id)) {
+        out.push(refToUnified(refMap.get(id)!));
+      } else if (studyMap.has(id)) {
+        out.push(studyToUnified(studyMap.get(id)!));
+      } else {
+        const parsed = parseCellPin(id, manifest.default_encoder);
+        if (parsed) {
+          const found = cellMaps.get(parsed.encoder)?.get(parsed.cell);
+          if (found) out.push(cellToUnified(found, manifest, parsed.encoder));
+        }
+      }
     }
     return out;
-  }, [pinned, cells, manifest, studyModels]);
+  }, [pinned, cellsByEnc, manifest, studyModels]);
 
-  // Preset story shortlists for Felipe & coauthor to test narratives quickly!
-  const applyStoryPreset = (kind: 'paper_core' | 'honest_cv' | 'simplest_ablation') => {
-    if (kind === 'paper_core') {
+  // Preset story shortlists (both cross-encoder 5x and active-encoder narratives)
+  const applyStoryPreset = (
+    kind: 'xenc_cv' | 'xenc_peak' | 'paper_core' | 'honest_cv' | 'simplest_ablation'
+  ) => {
+    if (kind === 'xenc_cv') {
       setPinned([
-        manifest.spotlight.lead.cell,
-        manifest.spotlight.top_cv.cell,
+        ...manifest.encoders.order.map((e) =>
+          makeCellPin(e, manifest.encoders.specs[e].spotlight.top_cv.cell)
+        ),
+        'ref:e2e',
+      ]);
+    } else if (kind === 'xenc_peak') {
+      setPinned([
+        ...manifest.encoders.order.map((e) =>
+          makeCellPin(e, manifest.encoders.specs[e].spotlight.peak.cell)
+        ),
         'ref:pca_lin',
-        'ref:e2e',
-        manifest.spotlight.no_ftv.cell,
       ]);
+    } else if (kind === 'paper_core') {
+      const sp = encSpec.spotlight;
+      setPinned(
+        Array.from(
+          new Set([
+            makeCellPin(encoder, sp.lead.cell),
+            makeCellPin(encoder, sp.top_cv.cell),
+            'ref:pca_lin',
+            'ref:e2e',
+            makeCellPin(encoder, sp.no_ftv.cell),
+          ])
+        )
+      );
     } else if (kind === 'honest_cv') {
-      setPinned([
-        manifest.spotlight.top_cv.cell,
-        manifest.spotlight.lead.cell,
-        manifest.spotlight.peak.cell,
-        'ref:e2e',
-      ]);
+      const sp = encSpec.spotlight;
+      setPinned(
+        Array.from(
+          new Set([
+            makeCellPin(encoder, sp.top_cv.cell),
+            makeCellPin(encoder, sp.lead.cell),
+            makeCellPin(encoder, sp.peak.cell),
+            'ref:e2e',
+          ])
+        )
+      );
     } else {
       setPinned([
-        'S1-H-MR__speed_ftv__concat__SURV',
-        'S1-H-MR__first_ftv__concat__SURV',
-        'S1-H-MR__first_ftv__concat__W37',
-        'S1-PCA__first_ftv__concat__SURV',
+        makeCellPin(encoder, 'S1-H-MR__speed_ftv__concat__SURV'),
+        makeCellPin(encoder, 'S1-H-MR__first_ftv__concat__SURV'),
+        makeCellPin(encoder, 'S1-H-MR__first_ftv__concat__W37'),
+        makeCellPin(encoder, 'S1-PCA__first_ftv__concat__SURV'),
         'ref:e2e',
       ]);
     }
   };
 
-  // Time-dependent AUC (1-5y) chart for pinned models that have AUC rows
+  // Time-dependent AUC (1-5y) chart for pinned models across any combination of encoders
   const aucOption: EChartsCoreOption | null = useMemo(() => {
-    if (!timeAuc || pinnedRows.length === 0) return null;
+    if (pinnedRows.length === 0) return null;
     const cohKey = cohort === 'nact' ? 'nact' : 'ispy1_cv';
-    const aucMap = new Map(timeAuc.filter((r) => r.cohort === cohKey).map((r) => [r.cell, r]));
+
+    const aucMaps = new Map<EncoderId, Map<string, TimeAucRow>>();
+    for (const [enc, rows] of Object.entries(timeAucByEnc) as [EncoderId, TimeAucRow[] | undefined][]) {
+      if (rows) {
+        aucMaps.set(
+          enc,
+          new Map(rows.filter((r) => r.cohort === cohKey).map((r) => [r.cell, r]))
+        );
+      }
+    }
+    const refAucMap = aucMaps.get(encoder) ?? aucMaps.values().next().value;
+
+    // Use each encoder's signature color when comparing distinct backbones (<=1 cell per encoder)
+    const twoStageEncoders = pinnedRows
+      .filter((m) => m.kind === 'two_stage')
+      .map((m) => parseCellPin(m.id, manifest.default_encoder)?.encoder)
+      .filter((e): e is EncoderId => e != null);
+    const useEncoderColors =
+      twoStageEncoders.length > 1 && new Set(twoStageEncoders).size === twoStageEncoders.length;
+
     const series = pinnedRows
       .map((m, idx) => {
-        const r = aucMap.get(m.id);
+        let r: TimeAucRow | undefined;
+        let encColor: string | null = null;
+        let lineType: 'solid' | 'dashed' = m.kind === 'reference' ? 'dashed' : 'solid';
+
+        if (m.kind === 'reference') {
+          r = refAucMap?.get(m.id);
+        } else if (m.kind === 'two_stage') {
+          const parsed = parseCellPin(m.id, manifest.default_encoder);
+          if (parsed) {
+            r = aucMaps.get(parsed.encoder)?.get(parsed.cell);
+            if (useEncoderColors) {
+              const spec = manifest.encoders.specs[parsed.encoder];
+              encColor = spec.color;
+              if (spec.dash === 'dashed') lineType = 'dashed';
+            }
+          }
+        }
         if (!r) return null;
         const ys = [r.AUC_1y, r.AUC_2y, r.AUC_3y, r.AUC_4y, r.AUC_5y];
         const valid = ys.filter((v): v is number => v != null);
         const iauc = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : NaN;
-        const col = pal.series[idx % pal.series.length];
+        const col = encColor ?? pal.series[idx % pal.series.length];
         return {
           name: `${m.title} (iAUC ${Number.isFinite(iauc) ? iauc.toFixed(3) : '—'})`,
           type: 'line',
           symbolSize: 8,
-          lineStyle: { width: 2.3, color: col, type: m.kind === 'reference' ? 'dashed' : 'solid' },
+          lineStyle: { width: 2.3, color: col, type: lineType },
           itemStyle: { color: col },
           data: ys,
         };
@@ -128,8 +264,8 @@ export function CurationView({
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: pal.surface, borderColor: pal.axis, textStyle: { color: pal.ink, fontSize: 12 } },
-      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 11 } },
-      grid: { left: 54, right: 24, top: 54, bottom: 44 },
+      legend: { top: 0, textStyle: { color: pal.ink2, fontSize: 10.5 } },
+      grid: { left: 54, right: 24, top: 64, bottom: 44 },
       xAxis: {
         type: 'category',
         name: 'Evaluation horizon (years)',
@@ -149,9 +285,9 @@ export function CurationView({
       },
       series,
     };
-  }, [timeAuc, pinnedRows, cohort, pal]);
+  }, [timeAucByEnc, pinnedRows, cohort, encoder, manifest, pal]);
 
-  // Automated Axis Necessity Scorecard ("Can we drop or simplify this axis?")
+  // Automated Axis Necessity Scorecard for the active encoder
   const scorecard: AxisScoreRow[] = useMemo(() => {
     const ftvOnly = cells.filter((c) => c.use_ftv);
 
@@ -204,7 +340,7 @@ export function CurationView({
         nactWinPct: dFtv.nactWin,
         cvWinPct: dFtv.cvWin,
         verdict: 'keep',
-        note: 'Dominant driver (+0.04 to +0.06 Uno\'s C in both cohorts). Essential in main model & ablation.',
+        note: "Dominant driver (+0.04 to +0.06 Uno's C in both cohorts). Essential in main model & ablation.",
       },
       {
         axis: 'branch',
@@ -216,7 +352,7 @@ export function CurationView({
         nactWinPct: dBranch.nactWin,
         cvWinPct: dBranch.cvWin,
         verdict: 'keep',
-        note: 'Trained Stage-1 consistently beats PCA-8 externally (all 6 branches win on average; S1-H-MR leads both cohorts).',
+        note: 'Trained Stage-1 discovers tumour shrinkage unsupervised and improves over PCA-8 without FTV.',
       },
       {
         axis: 'aligned',
@@ -228,7 +364,7 @@ export function CurationView({
         nactWinPct: dAlign.nactWin,
         cvWinPct: dAlign.cvWin,
         verdict: 'simplify',
-        note: 'Adding the 8D direction vector hurts I-SPY 1 CV without helping externally. Strong case to keep compact 1D/2D MRI summary!',
+        note: 'Adding the 8D direction vector hurts I-SPY 1 CV without helping externally. Keep compact 1D/2D MRI summary.',
       },
       {
         axis: 'fusion',
@@ -240,7 +376,7 @@ export function CurationView({
         nactWinPct: dFusion.nactWin,
         cvWinPct: dFusion.cvWin,
         verdict: 'simplify',
-        note: 'Gated fusion adds complexity and slightly loses to simple Concatenate externally. Easy win: default to Concatenate (brief ablation mention).',
+        note: 'Gated fusion adds complexity without consistent external gains over simple Concatenate.',
       },
       {
         axis: 'mtl',
@@ -252,7 +388,7 @@ export function CurationView({
         nactWinPct: dMtl.nactWin,
         cvWinPct: dMtl.cvWin,
         verdict: 'ablate',
-        note: 'Small survival gain (+0.005–0.01) while adding pCR prediction (AUC ~0.70). Frame as a clean secondary objective, not 6 arbitrary weighting schemes.',
+        note: 'Modest survival gain while adding pCR prediction (AUC ~0.70). Frame as a clean secondary objective.',
       },
     ];
   }, [cells]);
@@ -263,21 +399,27 @@ export function CurationView({
       <div className="card">
         <div className="card-head" style={{ marginBottom: '0.45rem' }}>
           <div>
-            <h3 className="card-title">Paper Narrative Presets & Model Shortlist</h3>
+            <h3 className="card-title">Paper Narrative Presets &amp; Cross-Encoder Model Shortlist</h3>
             <p className="card-sub">
-              Test candidate Table 1 shortlists with your coauthor—load a curated set below or pin any combination from the other tabs.
+              Compare models across all 5 frozen backbones and baselines side-by-side in one table &amp; AUC overlay—load a preset below or pin from any tab.
             </p>
           </div>
         </div>
         <div className="preset-bar" style={{ marginBottom: 0 }}>
+          <button type="button" className="preset-btn" onClick={() => applyStoryPreset('xenc_cv')}>
+            Cross-Encoder CV-Selected (all 5)
+          </button>
+          <button type="button" className="preset-btn" onClick={() => applyStoryPreset('xenc_peak')}>
+            Cross-Encoder Peak (all 5)
+          </button>
           <button type="button" className="preset-btn" onClick={() => applyStoryPreset('paper_core')}>
-            Preset A · Core Paper Comparison (Lead + CV#1 + PCA-Linear + Single-Stage + No-FTV)
+            {encSpec.name} · Core Paper Comparison
           </button>
           <button type="button" className="preset-btn" onClick={() => applyStoryPreset('honest_cv')}>
-            Preset B · Selection Honesty Check (CV#1 vs Lead vs Peak vs Single-Stage)
+            {encSpec.name} · Selection Honesty Check
           </button>
           <button type="button" className="preset-btn" onClick={() => applyStoryPreset('simplest_ablation')}>
-            Preset C · Parsimonious Step-by-Step Ladder (S1-H-MR Concat only)
+            {encSpec.name} · Parsimonious Step Ladder
           </button>
         </div>
       </div>
@@ -298,11 +440,11 @@ export function CurationView({
             <div>
               <h3 className="card-title">Time-Dependent Recurrence AUC (1–5 Years) · Pinned Models</h3>
               <p className="card-sub">
-                Loaded dynamically from <code>time_auc.csv</code> (69 KB). Dashed lines denote baseline references.
+                Loaded lazily per referenced encoder from <code>two_stage/&lt;enc&gt;/time_auc.csv</code>. Dashed lines denote baseline references or natural-image DINOv3.
               </p>
             </div>
           </div>
-          <EChart option={aucOption} height={340} dark={dark} exportName={`midl-pinned-auc-${cohort}`} />
+          <EChart option={aucOption} height={350} dark={dark} exportName={`midl-pinned-auc-${cohort}`} />
         </div>
       )}
 
@@ -310,9 +452,11 @@ export function CurationView({
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">Axis Necessity Scorecard — "What Should Stay vs. Simplify/Drop?"</h3>
+            <h3 className="card-title">
+              Axis Necessity Scorecard ({encSpec.name}) — &quot;What Should Stay vs. Simplify/Drop?&quot;
+            </h3>
             <p className="card-sub">
-              Paired matched comparisons on Uno's C holding every other axis fixed (computed on all FTV cells except the FTV row itself). Use this to prune unnecessary axes before writing the paper.
+              Paired matched comparisons on Uno's C holding every other axis fixed (computed on {encSpec.name}'s 504-cell grid).
             </p>
           </div>
         </div>

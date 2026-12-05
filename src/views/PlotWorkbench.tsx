@@ -12,6 +12,7 @@ import { SlidersHorizontal, RotateCcw, Pin } from 'lucide-react';
 import type {
   AxisKey,
   Cohort,
+  EncoderId,
   FilterState,
   Manifest,
   MetricKey,
@@ -23,6 +24,7 @@ import {
   defaultFilters,
   getCellMetric,
   loadScaleTrace,
+  makeCellPin,
   statsOf,
 } from '../data/loader';
 import { fmtParams, getPalette, hexToRgba, METRIC_INFO } from '../theme';
@@ -34,6 +36,7 @@ type ColorChoice = AxisKey | 'none';
 
 interface PlotWorkbenchProps {
   manifest: Manifest;
+  encoder: EncoderId;
   cells: TwoStageCell[];
   cohort: Cohort;
   metric: MetricKey;
@@ -82,6 +85,7 @@ function axisOrder(axis: AxisKey): string[] {
 
 export function PlotWorkbench({
   manifest,
+  encoder,
   cells,
   cohort,
   metric,
@@ -93,6 +97,7 @@ export function PlotWorkbench({
   dark,
 }: PlotWorkbenchProps) {
   const pal = getPalette(dark);
+  const encSpec = manifest.encoders.specs[encoder];
   const [plotMode, setPlotMode] = useState<PlotMode>('flexible');
   const [xAxis, setXAxis] = useState<XAxisChoice>('branch');
   const [colorBy, setColorBy] = useState<ColorChoice>('use_ftv');
@@ -106,10 +111,19 @@ export function PlotWorkbench({
   const [scaleTrace, setScaleTrace] = useState<ScaleTraceRow[] | null>(null);
 
   useEffect(() => {
-    if (plotMode === 'capacity' && !scaleTrace) {
-      loadScaleTrace().then(setScaleTrace);
-    }
-  }, [plotMode, scaleTrace]);
+    setScaleTrace(null);
+  }, [encoder]);
+
+  useEffect(() => {
+    if (plotMode !== 'capacity' || scaleTrace) return;
+    let active = true;
+    loadScaleTrace(encoder).then((rows) => {
+      if (active) setScaleTrace(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [plotMode, scaleTrace, encoder]);
 
   // Keep ablateRef valid when ablateAxis changes (default to the simplest choice!)
   useEffect(() => {
@@ -238,7 +252,7 @@ export function PlotWorkbench({
             const xv = getX(c);
             const yv = getCellMetric(c, cohort, metric);
             if (xv == null || yv == null) return null;
-            const isPinned = pinned.includes(c.cell);
+            const isPinned = pinned.includes(makeCellPin(encoder, c.cell));
             return {
               value: [xv, yv],
               cell: c,
@@ -358,7 +372,7 @@ export function PlotWorkbench({
           const xi = cats.indexOf(axisValue(c, xAxis));
           const yv = getCellMetric(c, cohort, metric);
           if (xi < 0 || yv == null) return null;
-          const isPinned = pinned.includes(c.cell);
+          const isPinned = pinned.includes(makeCellPin(encoder, c.cell));
           return {
             value: [xi + offset + hashUnit(c.cell) * spread, yv],
             cell: c,
@@ -473,7 +487,7 @@ export function PlotWorkbench({
       },
       series,
     };
-  }, [filtered, xAxis, colorBy, filters, cohort, metric, manifest, pal, pinned, refLines, showPareto, showRawIds, cohLabel, mInfo]);
+  }, [filtered, xAxis, colorBy, filters, cohort, metric, manifest, encoder, pal, pinned, refLines, showPareto, showRawIds, cohLabel, mInfo]);
 
   // ------------------------- Chart 2: Paired Controlled Ablation -------------------------
   const pairedStats = useMemo(() => {
@@ -613,7 +627,7 @@ export function PlotWorkbench({
           const x = getCellMetric(c, 'cv', metric);
           const y = getCellMetric(c, 'nact', metric);
           if (x == null || y == null) return null;
-          const isPinned = pinned.includes(c.cell);
+          const isPinned = pinned.includes(makeCellPin(encoder, c.cell));
           return {
             value: [x, y],
             cell: c,
@@ -636,11 +650,20 @@ export function PlotWorkbench({
       })
       .filter(Boolean);
 
-    const spotlights = [
-      { key: manifest.spotlight.top_cv.cell, name: 'CV-Selected #1', color: pal.green },
-      { key: manifest.spotlight.lead.cell, name: 'Lead (S1-H-MR+W37)', color: pal.orangeDark },
-      { key: manifest.spotlight.peak.cell, name: 'Peak External (DWA)', color: pal.red },
-    ]
+    const sp = encSpec.spotlight;
+    const spotlightDefs =
+      sp.lead.cell === sp.peak.cell
+        ? [
+            { key: sp.top_cv.cell, name: 'CV-Selected #1', color: pal.green },
+            { key: sp.peak.cell, name: 'Lead & Peak External', color: pal.red },
+          ]
+        : [
+            { key: sp.top_cv.cell, name: 'CV-Selected #1', color: pal.green },
+            { key: sp.lead.cell, name: `${encSpec.name} Lead`, color: pal.orangeDark },
+            { key: sp.peak.cell, name: 'Peak External', color: pal.red },
+          ];
+
+    const spotlights = spotlightDefs
       .map((s) => {
         const c = cells.find((x) => x.cell === s.key);
         if (!c) return null;
@@ -722,7 +745,7 @@ export function PlotWorkbench({
         },
       ],
     };
-  }, [filtered, cells, manifest, metric, mInfo, pal, pinned, showRawIds]);
+  }, [filtered, cells, manifest, encoder, encSpec, metric, mInfo, pal, pinned, showRawIds]);
 
   // ------------------------- Chart 4: Capacity Curve (lazy scale_trace.csv) -------------------------
   const capacityOption: EChartsCoreOption = useMemo(() => {
@@ -789,7 +812,7 @@ export function PlotWorkbench({
         id: 'pin',
         header: 'Pin',
         cell: (info) => {
-          const id = info.row.original.cell;
+          const id = makeCellPin(encoder, info.row.original.cell);
           const isPinned = pinned.includes(id);
           return (
             <button
@@ -851,7 +874,7 @@ export function PlotWorkbench({
         cell: (info) => (info.getValue() == null ? '—' : info.getValue()!.toFixed(3)),
       }),
     ],
-    [colHelper, pinned, togglePin, manifest, showRawIds, cohort, metric, mInfo]
+    [colHelper, pinned, togglePin, manifest, encoder, showRawIds, cohort, metric, mInfo]
   );
 
   const table = useReactTable({
@@ -865,7 +888,7 @@ export function PlotWorkbench({
 
   const handleChartClick = (params: unknown) => {
     const p = params as { data?: { cell?: TwoStageCell; refId?: string } };
-    if (p?.data?.cell) togglePin(p.data.cell.cell);
+    if (p?.data?.cell) togglePin(makeCellPin(encoder, p.data.cell.cell));
     else if (p?.data?.refId) togglePin(p.data.refId);
   };
 
@@ -1079,7 +1102,7 @@ export function PlotWorkbench({
             height={420}
             dark={dark}
             onPointClick={handleChartClick}
-            exportName={`midl-${xAxis}-${cohort}-${metric}`}
+            exportName={`midl-${encoder}-${xAxis}-${cohort}-${metric}`}
           />
         )}
         {plotMode === 'ablation' && (
@@ -1087,7 +1110,7 @@ export function PlotWorkbench({
             option={ablationOption}
             height={Math.max(260, pairedStats.length * 46 + 90)}
             dark={dark}
-            exportName={`midl-paired-${ablateAxis}-${cohort}-${metric}`}
+            exportName={`midl-${encoder}-paired-${ablateAxis}-${cohort}-${metric}`}
           />
         )}
         {plotMode === 'honesty' && (
@@ -1096,7 +1119,7 @@ export function PlotWorkbench({
             height={430}
             dark={dark}
             onPointClick={handleChartClick}
-            exportName={`midl-cv-vs-nact-${metric}`}
+            exportName={`midl-${encoder}-cv-vs-nact-${metric}`}
           />
         )}
         {plotMode === 'capacity' &&
@@ -1105,10 +1128,10 @@ export function PlotWorkbench({
               option={capacityOption}
               height={380}
               dark={dark}
-              exportName={`midl-capacity-${cohort}-${metric}`}
+              exportName={`midl-${encoder}-capacity-${cohort}-${metric}`}
             />
           ) : (
-            <div className="loading-box">Loading 2,520-row capacity trace…</div>
+            <div className="loading-box">Loading {encSpec.name} 2,520-row capacity trace…</div>
           ))}
       </div>
 
@@ -1116,8 +1139,8 @@ export function PlotWorkbench({
       <div className="card">
         <div className="card-head">
           <div>
-            <h3 className="card-title">Filtered Configurations ({tableData.length})</h3>
-            <p className="card-sub">Click column headers to sort. Pin models to compare exact inputs, parameters, and 1–5y AUC curves.</p>
+            <h3 className="card-title">{encSpec.name} · Filtered Configurations ({tableData.length})</h3>
+            <p className="card-sub">Click column headers to sort. Pin models to compare exact inputs, parameters, and 1–5y AUC curves across any encoder.</p>
           </div>
           <input
             type="text"
@@ -1149,7 +1172,7 @@ export function PlotWorkbench({
               {table.getRowModel().rows.slice(0, 120).map((row) => (
                 <tr
                   key={row.id}
-                  className={pinned.includes(row.original.cell) ? 'pinned-row' : ''}
+                  className={pinned.includes(makeCellPin(encoder, row.original.cell)) ? 'pinned-row' : ''}
                 >
                   {row.getVisibleCells().map((cell) => (
                     <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Trash2 } from 'lucide-react';
-import type { Cohort, Manifest, ReferenceModel, StudyModel, TwoStageCell } from '../types';
+import type { Cohort, EncoderId, Manifest, ReferenceModel, StudyModel, TwoStageCell } from '../types';
+import { makeCellPin } from '../data/loader';
 import { fmtParams, METRIC_INFO } from '../theme';
 
 export interface UnifiedModelRow {
@@ -8,6 +9,7 @@ export interface UnifiedModelRow {
   kind: 'two_stage' | 'reference' | 'study';
   title: string;
   rawId: string;
+  encoder: string;
   pipeline: string;
   stage1: string;
   inputs: string;
@@ -27,7 +29,8 @@ export interface UnifiedModelRow {
   train_C: number | null;
 }
 
-export function cellToUnified(c: TwoStageCell, manifest: Manifest): UnifiedModelRow {
+export function cellToUnified(c: TwoStageCell, manifest: Manifest, encoder: EncoderId): UnifiedModelRow {
+  const encName = manifest.encoders.specs[encoder]?.name ?? encoder;
   const b = manifest.axes.branch[c.branch]?.short ?? c.branch;
   const al = manifest.axes.aligned[c.aligned]?.short ?? c.aligned;
   const fu = manifest.axes.fusion[c.fusion]?.short ?? c.fusion;
@@ -38,10 +41,11 @@ export function cellToUnified(c: TwoStageCell, manifest: Manifest): UnifiedModel
     '+ Clin (7D)',
   ];
   return {
-    id: c.cell,
+    id: makeCellPin(encoder, c.cell),
     kind: 'two_stage',
-    title: `${b} · ${al}${c.use_ftv ? '+FTV' : ''} · ${fu} · ${mt}`,
-    rawId: c.cell,
+    title: `${encName} · ${b} · ${al}${c.use_ftv ? '+FTV' : ''} · ${fu} · ${mt}`,
+    rawId: `${encoder}:${c.cell}`,
+    encoder: encName,
     pipeline: 'Two-Stage (frozen S1 + MLP S2)',
     stage1: manifest.axes.branch[c.branch]?.name ?? c.branch,
     inputs: inputParts.join(' '),
@@ -70,6 +74,7 @@ export function refToUnified(r: ReferenceModel): UnifiedModelRow {
     kind: 'reference',
     title: r.label,
     rawId: r.raw_key,
+    encoder: isE2e || isPca ? 'MedDINOv3' : 'None',
     pipeline: isE2e ? 'Single-Stage End-to-End Neural' : isPca ? 'Two-Stage Frozen + Linear Cox' : 'Non-parametric Reference',
     stage1: isE2e ? 'None (end-to-end 768D scans)' : isPca ? 'Untrained PCA-8 (0 weights)' : 'None',
     inputs: isE2e
@@ -101,6 +106,7 @@ export function studyToUnified(s: StudyModel): UnifiedModelRow {
     kind: 'study',
     title: `${s.label} (${s.cap})`,
     rawId: `${s.model} [${s.cap}]`,
+    encoder: 'MedDINOv3',
     pipeline: isProbe ? `Two-Stage (${s.readout})` : `Single-Stage / Neural (${s.branch_family})`,
     stage1: `${s.branch_family} (${s.family})`,
     inputs: 'Full study feature set (MRI + Clin + FTV)',
@@ -130,6 +136,7 @@ interface SpecDiffCardProps {
 }
 
 const SPEC_ROWS: { key: keyof UnifiedModelRow; label: string }[] = [
+  { key: 'encoder', label: 'Backbone Encoder' },
   { key: 'pipeline', label: 'Pipeline Paradigm' },
   { key: 'stage1', label: 'MRI Branch / Stage 1' },
   { key: 'inputs', label: 'Exact Inputs' },
@@ -160,6 +167,7 @@ export function SpecDiffCard({ models, cohort, showRawIds, onRemove, onClear }: 
   const copyTable = (format: 'md' | 'tex') => {
     const headers = [
       'Model',
+      'Backbone Encoder',
       'Stage 1',
       'FTV',
       'Fusion',
@@ -172,6 +180,7 @@ export function SpecDiffCard({ models, cohort, showRawIds, onRemove, onClear }: 
     ];
     const rows = models.map((m) => [
       showRawIds ? m.rawId : m.title,
+      m.encoder,
       m.stage1,
       m.ftv,
       m.fusion,
@@ -191,7 +200,7 @@ export function SpecDiffCard({ models, cohort, showRawIds, onRemove, onClear }: 
       ].join('\n');
     } else {
       text = [
-        `\\begin{tabular}{l l l l l r r r r r}`,
+        `\\begin{tabular}{l l l l l l r r r r r}`,
         `\\toprule`,
         `${headers.join(' & ')} \\\\`,
         `\\midrule`,
