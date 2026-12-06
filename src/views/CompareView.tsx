@@ -477,6 +477,74 @@ export function CompareView({
       data: summaryData,
     });
 
+    // Annotate structurally N/A empty category inside the chart (e.g., Two-Stage · Direct on Survival + pCR MTL)
+    const directMtlNa = axis === 'head' && regimeFilter === 'two_stage_convex' && points.length > 0;
+    const noVolNa =
+      axis === 'inputs' &&
+      (regimeFilter === 'two_stage_convex' || regimeFilter === 'single_stage') &&
+      points.length > 0;
+    if (directMtlNa || noVolNa) {
+      const yVals = points
+        .map((p) => getPointMetric(p, cohort, metric))
+        .filter((v): v is number => v != null);
+      const yMid = yVals.length ? (Math.min(...yVals) + Math.max(...yVals)) / 2 : 0.65;
+      const line1 = directMtlNa ? 'N/A — Survival Only by design' : 'Not run for this pipeline';
+      const line2 = directMtlNa
+        ? 'No shared MLP trunk (linear pCR decouples: ∂L_pcr / ∂w_surv = 0)'
+        : 'Without-Volume ablation was run on Two-Stage · MLP only';
+      series.push({
+        name: 'Structural N/A',
+        type: 'custom',
+        silent: true,
+        z: 4,
+        renderItem: (_: unknown, api: { value: (i: number) => number; coord: (p: [number, number]) => [number, number] }) => {
+          const [cx, cy] = api.coord([api.value(0), api.value(1)]);
+          const boxW = 350;
+          const boxH = 58;
+          return {
+            type: 'group',
+            children: [
+              {
+                type: 'rect',
+                shape: { x: cx - boxW / 2, y: cy - boxH / 2, width: boxW, height: boxH, r: 6 },
+                style: {
+                  fill: pal.surfaceAlt,
+                  stroke: pal.axis,
+                  lineWidth: 1,
+                  lineDash: [4, 3],
+                },
+              },
+              {
+                type: 'text',
+                style: {
+                  x: cx,
+                  y: cy - 9,
+                  text: line1,
+                  textAlign: 'center',
+                  textVerticalAlign: 'middle',
+                  fill: pal.ink,
+                  font: '600 12px system-ui, -apple-system, sans-serif',
+                },
+              },
+              {
+                type: 'text',
+                style: {
+                  x: cx,
+                  y: cy + 10,
+                  text: line2,
+                  textAlign: 'center',
+                  textVerticalAlign: 'middle',
+                  fill: pal.muted,
+                  font: '400 10.5px system-ui, -apple-system, sans-serif',
+                },
+              },
+            ],
+          };
+        },
+        data: [[1, yMid]],
+      });
+    }
+
     return {
       backgroundColor: 'transparent',
       tooltip: {
@@ -528,7 +596,7 @@ export function CompareView({
       },
       series,
     };
-  }, [axis, points, stage2LossRows, lossBranchFilter, splitByVolume, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
+  }, [axis, points, stage2LossRows, lossBranchFilter, regimeFilter, splitByVolume, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
 
   // ------------------------- Group Summary Table -------------------------
   const groupSummary = useMemo(() => {
@@ -813,6 +881,43 @@ export function CompareView({
             </span>
           )}
         </div>
+
+        {axis === 'head' && regimeFilter === 'two_stage_convex' && points.length > 0 && (
+          <div className="chart-banner" role="note">
+            <span>
+              <strong>Two-Stage · Direct is Survival-Only by design:</strong> with frozen Stage-1 features and no hidden MLP layer, an auxiliary linear pCR head shares zero trainable weights with survival (<code>∂L_pcr / ∂w_surv = 0</code>), so MTL reduces identically to Survival Only.
+            </span>
+            <div className="chart-banner-actions">
+              <button type="button" className="btn" onClick={() => setRegimeFilter('two_stage_mlp')}>
+                Compare on Two-Stage · MLP
+              </button>
+              <button type="button" className="btn" onClick={() => setRegimeFilter('all')}>
+                Show All Pipelines
+              </button>
+            </div>
+          </div>
+        )}
+
+        {axis === 'head' && regimeFilter === 'all' && dataEncoder === 'meddinov3' && points.length > 0 && (
+          <div className="chart-banner" role="note">
+            <span>
+              <strong>Note:</strong> <strong>Two-Stage · Direct</strong> appears only under <em>Survival Only</em> because linear direct readout has no shared hidden trunk to couple an auxiliary pCR head (MTL is evaluated on <strong>Two-Stage · MLP</strong> and <strong>Single-Stage</strong>).
+            </span>
+          </div>
+        )}
+
+        {axis === 'inputs' && (regimeFilter === 'two_stage_convex' || regimeFilter === 'single_stage') && points.length > 0 && (
+          <div className="chart-banner" role="note">
+            <span>
+              <strong>Note:</strong> The <em>Without Volume</em> ablation was run only on <strong>Two-Stage · MLP</strong>.
+            </span>
+            <div className="chart-banner-actions">
+              <button type="button" className="btn" onClick={() => setRegimeFilter('all')}>
+                Show All Pipelines
+              </button>
+            </div>
+          </div>
+        )}
 
         {stage2LossEmptyReason ? (
           <div className="chart-notice" role="status">

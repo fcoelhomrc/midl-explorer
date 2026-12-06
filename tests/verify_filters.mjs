@@ -554,6 +554,28 @@ async function run() {
       `stat="${sMedSingle.stat}", groups=${JSON.stringify([...singleGroups])}`
     );
 
+    // 6d. Verify Prediction Head + Two-Stage · Direct explains why Survival + pCR (MTL) is N/A and offers 1-click switch
+    await clickButtonByText(cdp, 'Prediction Head');
+    await clickButtonByText(cdp, 'Two-Stage · Direct', '.drawer');
+    const sDirectHead = await snapshotState(cdp);
+    const directBanner = await cdp.eval(`document.querySelector('.chart-banner')?.innerText?.replace(/\\s+/g, ' ').trim() || null`);
+    check(
+      'Prediction Head + Two-Stage · Direct displays Survival-Only-by-design explanation banner',
+      sDirectHead.hasCanvas &&
+        /\b315\b/.test(sDirectHead.stat) &&
+        Boolean(directBanner) &&
+        /Survival-Only by design/i.test(directBanner),
+      `stat="${sDirectHead.stat}", banner="${directBanner}"`
+    );
+    await clickButtonByText(cdp, 'Compare on Two-Stage · MLP', '.chart-banner');
+    const sMlpHead = await snapshotState(cdp);
+    const mlpHeadGroups = new Set(sMlpHead.summaryRows.map((r) => r[0]));
+    check(
+      'One-click switch from Two-Stage · Direct to Two-Stage · MLP shows both Survival Only and Survival + pCR (MTL)',
+      sMlpHead.hasCanvas && mlpHeadGroups.has('Survival Only') && mlpHeadGroups.has('Survival + pCR (MTL)'),
+      `groups=${JSON.stringify([...mlpHeadGroups])}`
+    );
+
     // 7. Zero console or page errors
     check(
       'Zero console errors and zero uncaught page errors',
