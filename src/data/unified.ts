@@ -16,7 +16,7 @@ export type MtlGroup = 'surv' | 'pcr_mtl';
 /** Pipeline training split. */
 export type Regime = 'two_stage_convex' | 'two_stage_mlp' | 'single_stage';
 
-/** Stage-1 branch family for Two-Stage Direct (#211) survival-loss probes. */
+/** Stage-1 branch family for Two-Stage Linear Probe (#211) survival-loss models. */
 export type ProbeFamily = 'contrastive' | 'gated' | 'sequence';
 
 export interface ModelPoint {
@@ -75,14 +75,14 @@ export const INPUTS_SHORT: Record<InputsGroup, string> = {
 };
 
 export const FUSION_LABELS: Record<ClinicalFusionGroup, string> = {
-  convex: 'Direct Readout\nLinear (8) · Trees (1)',
+  convex: 'Linear Probe\nLinear (8) · Trees (1)',
   concat_mlp: 'Concatenation\nMLP',
   gated_mlp: 'Gated\nMLP',
   e2e_neural: 'Joint End-to-End\nSingle-stage',
 };
 
 export const FUSION_SHORT: Record<ClinicalFusionGroup, string> = {
-  convex: 'Direct Readout',
+  convex: 'Linear Probe',
   concat_mlp: 'Concatenation',
   gated_mlp: 'Gated',
   e2e_neural: 'Joint End-to-End',
@@ -94,7 +94,7 @@ export const MTL_LABELS: Record<MtlGroup, string> = {
 };
 
 export const REGIME_LABELS: Record<Regime, string> = {
-  two_stage_convex: 'Two-Stage · Direct',
+  two_stage_convex: 'Two-Stage · Linear Probe',
   two_stage_mlp: 'Two-Stage · MLP',
   single_stage: 'Single-Stage',
 };
@@ -247,7 +247,7 @@ export function buildUnifiedPoints(
     });
   }
 
-  // 2. Study models (MedDINOv3 <= 10k pass: Single-Stage First+Last/Recurrent/Contrastive + Two-Stage Direct Readout)
+  // 2. Study models (MedDINOv3 <= 10k pass: Single-Stage First+Last/Recurrent + Two-Stage cf208 + Two-Stage Linear Probe)
   if (includeStudy && encoder === 'meddinov3') {
     for (const m of studyModels) {
       if (m.cap !== '10k' || m.family === 'reference') continue;
@@ -280,8 +280,8 @@ export function buildUnifiedPoints(
 
       const fusionDetail = isProbe
         ? m.head === 'S-GBM'
-          ? `Direct ${lossName} (trees, no MLP)`
-          : `Direct ${lossName} (linear, no MLP)`
+          ? `Probe ${lossName} (trees, no MLP)`
+          : `Linear Probe ${lossName} (no MLP)`
         : isCf208
         ? 'Gated MLP (frozen #200 S1)'
         : longitudinal === 'gated'
@@ -297,7 +297,7 @@ export function buildUnifiedPoints(
         : formatMtlDetail(m.head);
 
       const shortName = isProbe
-        ? `${LONGITUDINAL_SHORT[longitudinal]} · Direct ${lossName}`
+        ? `${LONGITUDINAL_SHORT[longitudinal]} · Linear Probe (${lossName})`
         : isCf208
         ? `${LONGITUDINAL_SHORT[longitudinal]} · Gated MLP (#208)`
         : `${LONGITUDINAL_SHORT[longitudinal]} · ${fusionDetail}`;

@@ -449,10 +449,10 @@ async function run() {
       `hasCanvas=${sAfterVolReset.hasCanvas}, rows=${sAfterVolReset.summaryRows.length}`
     );
 
-    // 5. Pipeline filter -> Two-Stage · MLP, Single-Stage, Two-Stage · Direct
+    // 5. Pipeline filter -> Two-Stage · MLP, Single-Stage, Two-Stage · Linear Probe
     await clickButtonByText(cdp, 'Two-Stage · MLP', '.drawer');
     const sMlp = await snapshotState(cdp);
-    console.log('--- Scenario 5: Pipeline -> Two-Stage · MLP / Single-Stage / Two-Stage · Direct ---');
+    console.log('--- Scenario 5: Pipeline -> Two-Stage · MLP / Single-Stage / Two-Stage · Linear Probe ---');
     console.log('  MLP:', { hasCanvas: sMlp.hasCanvas, canvasHash: sMlp.canvasHash, notice: sMlp.noticeText, rows: sMlp.summaryRows.length });
     check(
       'Pipeline Two-Stage · MLP shows inapplicable notice (0 bars)',
@@ -469,11 +469,11 @@ async function run() {
       `hasCanvas=${sSingle.hasCanvas}, hashSameAsDefault=${sSingle.canvasHash === sDefault.canvasHash}, notice=${sSingle.noticeText}`
     );
 
-    await clickButtonByText(cdp, 'Two-Stage · Direct', '.drawer');
+    await clickButtonByText(cdp, 'Two-Stage · Linear Probe', '.drawer');
     const sDirect = await snapshotState(cdp);
-    console.log('  Two-Stage · Direct:', { hasCanvas: sDirect.hasCanvas, canvasHash: sDirect.canvasHash, rows: sDirect.summaryRows.length });
+    console.log('  Two-Stage · Linear Probe:', { hasCanvas: sDirect.hasCanvas, canvasHash: sDirect.canvasHash, rows: sDirect.summaryRows.length });
     check(
-      'Pipeline Two-Stage · Direct shows all 9 survival losses',
+      'Pipeline Two-Stage · Linear Probe shows all 9 survival losses',
       sDirect.hasCanvas && sDirect.canvasHash === sDefault.canvasHash && sDirect.summaryRows.length === 18,
       `hasCanvas=${sDirect.hasCanvas}, hashMatch=${sDirect.canvasHash === sDefault.canvasHash}, rows=${sDirect.summaryRows.length}`
     );
@@ -554,13 +554,13 @@ async function run() {
       `stat="${sMedSingle.stat}", groups=${JSON.stringify([...singleGroups])}`
     );
 
-    // 6d. Verify Prediction Head + Two-Stage · Direct explains why Survival + pCR (MTL) is N/A and offers 1-click switch
+    // 6d. Verify Prediction Head + Two-Stage · Linear Probe explains why Survival + pCR (MTL) is N/A and offers 1-click switch
     await clickButtonByText(cdp, 'Prediction Head');
-    await clickButtonByText(cdp, 'Two-Stage · Direct', '.drawer');
+    await clickButtonByText(cdp, 'Two-Stage · Linear Probe', '.drawer');
     const sDirectHead = await snapshotState(cdp);
     const directBanner = await cdp.eval(`document.querySelector('.chart-banner')?.innerText?.replace(/\\s+/g, ' ').trim() || null`);
     check(
-      'Prediction Head + Two-Stage · Direct displays Survival-Only-by-design explanation banner',
+      'Prediction Head + Two-Stage · Linear Probe displays Survival-Only-by-design explanation banner',
       sDirectHead.hasCanvas &&
         /\b315\b/.test(sDirectHead.stat) &&
         Boolean(directBanner) &&
@@ -571,7 +571,7 @@ async function run() {
     const sMlpHead = await snapshotState(cdp);
     const mlpHeadGroups = new Set(sMlpHead.summaryRows.map((r) => r[0]));
     check(
-      'One-click switch from Two-Stage · Direct to Two-Stage · MLP shows both Survival Only and Survival + pCR (MTL)',
+      'One-click switch from Two-Stage · Linear Probe to Two-Stage · MLP shows both Survival Only and Survival + pCR (MTL)',
       sMlpHead.hasCanvas && mlpHeadGroups.has('Survival Only') && mlpHeadGroups.has('Survival + pCR (MTL)'),
       `groups=${JSON.stringify([...mlpHeadGroups])}`
     );

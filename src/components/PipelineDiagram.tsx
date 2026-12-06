@@ -44,7 +44,7 @@ export function PipelineDiagram({ activeBlock, backboneName, onSelectBlock }: Pi
       step: '4',
       title: 'Multimodal Fusion',
       sub: 'Combines modalities',
-      meta: 'Direct · Concat MLP · Gated MLP · Joint',
+      meta: 'Linear Probe · Concat MLP · Gated MLP · Joint',
     },
     {
       id: 'head',
@@ -93,8 +93,8 @@ export function PipelineDiagram({ activeBlock, backboneName, onSelectBlock }: Pi
       <div className="arch-split">
         <span className="arch-split-item">
           <span className="dot" style={{ background: 'var(--teal)', marginRight: 0 }} />
-          <strong>Two-Stage · Direct:</strong>
-          <span>freeze blocks 1–2, fit linear/tree survival readout on [Clinical + MRI] (no MLP, survival only)</span>
+          <strong>Two-Stage · Linear Probe:</strong>
+          <span>freeze blocks 1–2, fit classical linear/tree survival probe on [Clinical + MRI] (no MLP, survival only)</span>
         </span>
         <span className="arch-split-item">
           <span className="dot" style={{ background: 'var(--orange)', marginRight: 0 }} />

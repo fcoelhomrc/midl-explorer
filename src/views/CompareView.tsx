@@ -232,7 +232,7 @@ export function CompareView({
     if (volumeFilter === 'novolume') reasons.push('Volume: Without Volume');
     if (metric === 'pcr_AUC') reasons.push('Metric: CV pCR AUC (survival metrics only)');
     const suffix = reasons.length > 0 ? ` Active filter(s) excluding it: ${reasons.join(' · ')}.` : '';
-    return `9-loss survival breakdown (Direct Readout, survival only) was run only on MedDINOv3 · Two-Stage · Direct · With Volume.${suffix}`;
+    return `9-loss survival breakdown (Linear Probe, survival only) was run only on MedDINOv3 · Two-Stage · Linear Probe · With Volume.${suffix}`;
   }, [axis, stage2LossRows.length, dataEncoder, dataBackboneName, regimeFilter, volumeFilter, metric]);
 
   const genericEmptyReason = useMemo(() => {
@@ -885,7 +885,7 @@ export function CompareView({
         {axis === 'head' && regimeFilter === 'two_stage_convex' && points.length > 0 && (
           <div className="chart-banner" role="note">
             <span>
-              <strong>Two-Stage · Direct is Survival-Only by design:</strong> with frozen Stage-1 features and no hidden MLP layer, an auxiliary linear pCR head shares zero trainable weights with survival (<code>∂L_pcr / ∂w_surv = 0</code>), so MTL reduces identically to Survival Only.
+              <strong>Two-Stage · Linear Probe is Survival-Only by design:</strong> with frozen Stage-1 features and no hidden MLP layer, an auxiliary linear pCR head shares zero trainable weights with survival (<code>∂L_pcr / ∂w_surv = 0</code>), so MTL reduces identically to Survival Only.
             </span>
             <div className="chart-banner-actions">
               <button type="button" className="btn" onClick={() => setRegimeFilter('two_stage_mlp')}>
@@ -901,7 +901,7 @@ export function CompareView({
         {axis === 'head' && regimeFilter === 'all' && dataEncoder === 'meddinov3' && points.length > 0 && (
           <div className="chart-banner" role="note">
             <span>
-              <strong>Note:</strong> <strong>Two-Stage · Direct</strong> appears only under <em>Survival Only</em> because linear direct readout has no shared hidden trunk to couple an auxiliary pCR head (MTL is evaluated on <strong>Two-Stage · MLP</strong> and <strong>Single-Stage</strong>).
+              <strong>Note:</strong> <strong>Two-Stage · Linear Probe</strong> appears only under <em>Survival Only</em> because a linear probe has no shared hidden trunk to couple an auxiliary pCR head (MTL is evaluated on <strong>Two-Stage · MLP</strong> and <strong>Single-Stage</strong>).
             </span>
           </div>
         )}
