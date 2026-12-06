@@ -92,9 +92,14 @@ export function PipelineDiagram({ activeBlock, backboneName, onSelectBlock }: Pi
 
       <div className="arch-split">
         <span className="arch-split-item">
+          <span className="dot" style={{ background: 'var(--teal)', marginRight: 0 }} />
+          <strong>Two-Stage · Direct:</strong>
+          <span>freeze blocks 1–2, fit linear/tree survival readout on [Clinical + MRI] (no MLP, survival only)</span>
+        </span>
+        <span className="arch-split-item">
           <span className="dot" style={{ background: 'var(--orange)', marginRight: 0 }} />
-          <strong>Two-Stage:</strong>
-          <span>freeze blocks 1–2 (unsupervised), then train blocks 4–5</span>
+          <strong>Two-Stage · MLP:</strong>
+          <span>freeze blocks 1–2, train MLP fusion + Cox/pCR head (blocks 4–5)</span>
         </span>
         <span className="arch-split-item">
           <span className="dot" style={{ background: 'var(--blue)', marginRight: 0 }} />

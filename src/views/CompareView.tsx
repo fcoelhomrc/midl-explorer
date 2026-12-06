@@ -19,6 +19,7 @@ import {
   type LongitudinalGroup,
   type ModelPoint,
   type MtlGroup,
+  type ProbeFamily,
   type Regime,
 } from '../data/unified';
 import { fmtParams, getPalette, hexToRgba, METRIC_INFO, type Palette } from '../theme';
@@ -28,6 +29,34 @@ import { PipelineDiagram, type PipelineBlockId } from '../components/PipelineDia
 type CompareAxis = 'longitudinal' | 'inputs' | 'fusion' | 'head' | 'stage2_loss' | 'cv_vs_nact';
 type VolumeFilter = 'volume' | 'novolume' | 'both';
 type RegimeFilter = 'all' | Regime;
+type LossBranchFilter = ProbeFamily | 'all';
+
+const LOSS_BRANCH_ORDER: LossBranchFilter[] = ['contrastive', 'gated', 'sequence', 'all'];
+const LOSS_BRANCH_META: Record<
+  LossBranchFilter,
+  { chip: string; ctrlLegend: string; trainedLegend: string }
+> = {
+  contrastive: {
+    chip: 'Contrastive (153)',
+    ctrlLegend: 'PCA-8 (CF-CTRL)',
+    trainedLegend: 'Contrastive',
+  },
+  gated: {
+    chip: 'First+Last (36)',
+    ctrlLegend: 'PCA-16 (GATED-CTRL)',
+    trainedLegend: 'First+Last',
+  },
+  sequence: {
+    chip: 'Recurrent (126)',
+    ctrlLegend: 'PCA-8 (SEQ-CTRL)',
+    trainedLegend: 'Recurrent',
+  },
+  all: {
+    chip: 'All Branches (315)',
+    ctrlLegend: 'PCA Controls Median (3)',
+    trainedLegend: 'Trained Branches',
+  },
+};
 
 interface CompareViewProps {
   manifest: Manifest;
@@ -52,6 +81,8 @@ const LOSS_META: { code: string; label: string }[] = [
   { code: 'S-RANK', label: 'Pairwise Ranking' },
   { code: 'S-GBM', label: 'Boosted Cox Trees' },
 ];
+
+const LOSS_LABEL_BY_CODE: Record<string, string> = Object.fromEntries(LOSS_META.map((m) => [m.code, m.label]));
 
 const LONG_ORDER: LongitudinalGroup[] = ['gated', 'sequence', 'pca', 'contrastive'];
 const INPUTS_ORDER: InputsGroup[] = ['with_volume', 'without_volume'];
@@ -103,6 +134,7 @@ export function CompareView({
   const [axis, setAxis] = useState<CompareAxis>('longitudinal');
   const [regimeFilter, setRegimeFilter] = useState<RegimeFilter>('all');
   const [volumeFilter, setVolumeFilter] = useState<VolumeFilter>('volume');
+  const [lossBranchFilter, setLossBranchFilter] = useState<LossBranchFilter>('contrastive');
   const [metric, setMetric] = useState<MetricKey>('Uno');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showRunsTable, setShowRunsTable] = useState(false);
@@ -161,26 +193,73 @@ export function CompareView({
   };
 
   const splitByVolume = volumeFilter === 'both' && axis !== 'inputs';
+  const dataBackboneName = manifest.encoders.specs[dataEncoder]?.name ?? dataEncoder;
+
+  const stage2LossPoints = useMemo(() => {
+    const probes = points.filter((p) => p.lossCode != null && p.probeFamily != null);
+    if (lossBranchFilter === 'all') return probes;
+    return probes.filter((p) => p.probeFamily === lossBranchFilter);
+  }, [points, lossBranchFilter]);
+
+  const stage2LossRows = useMemo(() => {
+    return LOSS_META.map((lm) => {
+      const sub = stage2LossPoints.filter((p) => p.lossCode === lm.code);
+      const ctrls = sub.filter((p) => p.longitudinal === 'pca');
+      const trained = sub.filter((p) => p.longitudinal !== 'pca');
+      const ctrlVals = ctrls.map((p) => getPointMetric(p, cohort, metric)).filter((v): v is number => v != null);
+      const vals = trained.map((p) => getPointMetric(p, cohort, metric)).filter((v): v is number => v != null);
+      const ctrlSt = statsOf(ctrlVals);
+      const st = statsOf(vals);
+      const bestVal = vals.length ? (mInfo.higherIsBetter ? st.max : st.min) : null;
+      return {
+        ...lm,
+        ctrlVal: ctrlVals.length ? ctrlSt.median : null,
+        nCtrl: ctrlVals.length,
+        medVal: vals.length ? st.median : null,
+        bestVal,
+        n: vals.length,
+      };
+    }).filter((r) => r.ctrlVal != null && r.medVal != null);
+  }, [stage2LossPoints, cohort, metric, mInfo.higherIsBetter]);
+
+  const stage2LossEmptyReason = useMemo(() => {
+    if (axis !== 'stage2_loss' || stage2LossRows.length > 0) return null;
+    const reasons: string[] = [];
+    if (dataEncoder !== 'meddinov3') reasons.push(`Backbone: ${dataBackboneName}`);
+    if (regimeFilter !== 'all' && regimeFilter !== 'two_stage_convex') {
+      reasons.push(`Pipeline: ${REGIME_LABELS[regimeFilter]}`);
+    }
+    if (volumeFilter === 'novolume') reasons.push('Volume: Without Volume');
+    if (metric === 'pcr_AUC') reasons.push('Metric: CV pCR AUC (survival metrics only)');
+    const suffix = reasons.length > 0 ? ` Active filter(s) excluding it: ${reasons.join(' · ')}.` : '';
+    return `9-loss survival breakdown (Direct Readout, survival only) was run only on MedDINOv3 · Two-Stage · Direct · With Volume.${suffix}`;
+  }, [axis, stage2LossRows.length, dataEncoder, dataBackboneName, regimeFilter, volumeFilter, metric]);
+
+  const genericEmptyReason = useMemo(() => {
+    if (axis === 'stage2_loss' || points.length > 0) return null;
+    const active: string[] = [`Backbone: ${dataBackboneName}`];
+    if (regimeFilter !== 'all') active.push(`Pipeline: ${REGIME_LABELS[regimeFilter]}`);
+    active.push(`Volume: ${volumeFilter === 'volume' ? 'With Volume' : volumeFilter === 'novolume' ? 'Without Volume' : 'Both'}`);
+    if (metric === 'pcr_AUC') active.push('Metric: CV pCR AUC');
+    return `No runs match the active filters (${active.join(' · ')}).`;
+  }, [axis, points.length, dataBackboneName, regimeFilter, volumeFilter, metric]);
+
+  const showAvailableStage2Losses = () => {
+    setEncoder('meddinov3');
+    setRegimeFilter('all');
+    setVolumeFilter('volume');
+    if (metric === 'pcr_AUC') setMetric('Uno');
+  };
+
+  const displayedPoints = axis === 'stage2_loss' ? stage2LossPoints : points;
 
   // ------------------------- Main Chart Option -------------------------
   const chartOption: EChartsCoreOption = useMemo(() => {
-    // Survival Losses comparison (Contrastive vs PCA-8, Direct Readout)
+    // Survival Losses comparison (Trained Stage-1 branches vs matched PCA control, Direct Readout)
     if (axis === 'stage2_loss') {
-      const cfProbes = allPoints.filter(
-        (p) => p.regime === 'two_stage_convex' && (p.longitudinal === 'contrastive' || p.longitudinal === 'pca')
-      );
-      const rows = LOSS_META.map((lm) => {
-        const sub = cfProbes.filter((p) => p.lossCode === lm.code);
-        const ctrl = sub.find((p) => p.rawId.includes('CF-CTRL'));
-        const trained = sub.filter((p) => p.longitudinal === 'contrastive');
-        const ctrlVal = ctrl ? getPointMetric(ctrl, cohort, metric) : null;
-        const vals = trained.map((p) => getPointMetric(p, cohort, metric)).filter((v): v is number => v != null);
-        const st = statsOf(vals);
-        const bestVal = vals.length ? (mInfo.higherIsBetter ? st.max : st.min) : null;
-        return { ...lm, ctrlVal, medVal: vals.length ? st.median : null, bestVal, n: vals.length };
-      }).filter((r) => r.ctrlVal != null && r.medVal != null);
-
-      const rev = [...rows].reverse();
+      const rev = [...stage2LossRows].reverse();
+      const bMeta = LOSS_BRANCH_META[lossBranchFilter];
+      const nTrained = rev[0]?.n ?? 0;
       return {
         backgroundColor: 'transparent',
         tooltip: {
@@ -196,9 +275,9 @@ export function CompareView({
             const db = r.bestVal! - r.ctrlVal!;
             return [
               `<b>${r.label}</b>`,
-              `PCA-8: <b>${mInfo.fmt(r.ctrlVal)}</b>`,
-              `Contrastive Median (${r.n} branches): <b>${mInfo.fmt(r.medVal)}</b> (${dm >= 0 ? '+' : ''}${dm.toFixed(3)})`,
-              `Contrastive Best: <b>${mInfo.fmt(r.bestVal)}</b> (${db >= 0 ? '+' : ''}${db.toFixed(3)})`,
+              `${bMeta.ctrlLegend}: <b>${mInfo.fmt(r.ctrlVal)}</b>`,
+              `${bMeta.trainedLegend} Median (${r.n} branches): <b>${mInfo.fmt(r.medVal)}</b> (${dm >= 0 ? '+' : ''}${dm.toFixed(3)})`,
+              `${bMeta.trainedLegend} Best: <b>${mInfo.fmt(r.bestVal)}</b> (${db >= 0 ? '+' : ''}${db.toFixed(3)})`,
             ].join('<br/>');
           },
         },
@@ -220,9 +299,9 @@ export function CompareView({
           axisLine: { lineStyle: { color: pal.axis } },
         },
         series: [
-          { name: 'PCA-8', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.muted, borderRadius: 2 }, data: rev.map((r) => Number(r.ctrlVal!.toFixed(4))) },
-          { name: 'Contrastive Median (16)', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.teal, borderRadius: 2 }, data: rev.map((r) => Number(r.medVal!.toFixed(4))) },
-          { name: 'Contrastive Best', type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.orange, borderRadius: 2 }, data: rev.map((r) => Number(r.bestVal!.toFixed(4))) },
+          { name: bMeta.ctrlLegend, type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.muted, borderRadius: 2 }, data: rev.map((r) => Number(r.ctrlVal!.toFixed(4))) },
+          { name: `${bMeta.trainedLegend} Median (${nTrained})`, type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.teal, borderRadius: 2 }, data: rev.map((r) => Number(r.medVal!.toFixed(4))) },
+          { name: `${bMeta.trainedLegend} Best`, type: 'bar', barMaxWidth: 12, itemStyle: { color: pal.orange, borderRadius: 2 }, data: rev.map((r) => Number(r.bestVal!.toFixed(4))) },
         ],
       };
     }
@@ -449,12 +528,13 @@ export function CompareView({
       },
       series,
     };
-  }, [axis, points, allPoints, splitByVolume, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
+  }, [axis, points, stage2LossRows, lossBranchFilter, splitByVolume, cohort, metric, mInfo, cohLabel, pal, pinnedIds]);
 
   // ------------------------- Group Summary Table -------------------------
   const groupSummary = useMemo(() => {
     const groups = new Map<string, { label: string; regime: string; color: string; pts: ModelPoint[] }>();
-    for (const p of points) {
+    const source = axis === 'stage2_loss' ? stage2LossPoints : points;
+    for (const p of source) {
       const axisName =
         axis === 'longitudinal'
           ? LONGITUDINAL_SHORT[p.longitudinal]
@@ -464,14 +544,37 @@ export function CompareView({
           ? FUSION_SHORT[p.clinicalFusion]
           : axis === 'head'
           ? MTL_LABELS[p.mtl]
+          : axis === 'stage2_loss'
+          ? LOSS_LABEL_BY_CODE[p.lossCode ?? ''] ?? p.lossCode ?? p.headDetail
           : REGIME_LABELS[p.regime];
-      const subKey = splitByVolume ? INPUTS_SHORT[p.inputs] : REGIME_LABELS[p.regime];
+      const subKey =
+        axis === 'stage2_loss'
+          ? p.longitudinal === 'pca'
+            ? LOSS_BRANCH_META[lossBranchFilter].ctrlLegend
+            : LONGITUDINAL_SHORT[p.longitudinal]
+          : splitByVolume
+          ? INPUTS_SHORT[p.inputs]
+          : REGIME_LABELS[p.regime];
+      const color =
+        axis === 'stage2_loss'
+          ? p.longitudinal === 'pca'
+            ? pal.muted
+            : p.longitudinal === 'contrastive'
+            ? pal.teal
+            : p.longitudinal === 'gated'
+            ? pal.blue
+            : pal.orange
+          : splitByVolume
+          ? p.useVolume
+            ? pal.orange
+            : pal.muted
+          : regimeColor(p.regime);
       const k = `${axisName}||${subKey}`;
       if (!groups.has(k)) {
         groups.set(k, {
           label: axisName,
           regime: subKey,
-          color: splitByVolume ? (p.useVolume ? pal.orange : pal.muted) : regimeColor(p.regime),
+          color,
           pts: [],
         });
       }
@@ -500,17 +603,19 @@ export function CompareView({
         };
       })
       .sort((a, b) => (mInfo.higherIsBetter ? b.nactMed - a.nactMed : a.nactMed - b.nactMed));
-  }, [points, axis, splitByVolume, metric, mInfo.higherIsBetter, pal]);
+  }, [points, stage2LossPoints, axis, lossBranchFilter, splitByVolume, metric, mInfo.higherIsBetter, pal]);
 
   const pinnedPoints = useMemo(() => {
     const byId = new Map(allPoints.map((p) => [p.id, p]));
     return pinnedIds.map((id) => byId.get(id)).filter((p): p is ModelPoint => Boolean(p));
   }, [allPoints, pinnedIds]);
 
+  const summarySubCol = axis === 'stage2_loss' ? 'Branch' : splitByVolume ? 'Volume' : 'Pipeline';
+
   const copySummaryMd = () => {
     const hdr = [
-      'Group',
-      splitByVolume ? 'Volume' : 'Pipeline',
+      axis === 'stage2_loss' ? 'Survival Loss' : 'Group',
+      summarySubCol,
       'N',
       `NACT ${mInfo.short} Median [IQR]`,
       'NACT Best',
@@ -555,7 +660,7 @@ export function CompareView({
 
   const sortedRuns = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return points
+    return displayedPoints
       .filter((p) => {
         if (!q) return true;
         return (
@@ -574,7 +679,7 @@ export function CompareView({
         const vb = getPointMetric(b, cohort, metric) ?? (mInfo.higherIsBetter ? -999 : 999);
         return mInfo.higherIsBetter ? vb - va : va - vb;
       });
-  }, [points, search, cohort, metric, mInfo.higherIsBetter]);
+  }, [displayedPoints, search, cohort, metric, mInfo.higherIsBetter]);
 
   const backboneName = manifest.encoders.specs[encoder]?.name ?? encoder;
 
@@ -676,8 +781,29 @@ export function CompareView({
           </div>
         )}
 
+        {axis === 'stage2_loss' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+            <span className="field-lbl" style={{ marginBottom: 0 }}>Stage-1 Branch</span>
+            <div className="chip-row" role="group" aria-label="Stage-1 branch family">
+              {LOSS_BRANCH_ORDER.map((bk) => (
+                <button
+                  key={bk}
+                  type="button"
+                  className={`chip ${lossBranchFilter === bk ? 'on' : ''}`}
+                  onClick={() => setLossBranchFilter(bk)}
+                >
+                  {LOSS_BRANCH_META[bk].chip}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="stat-strip" style={{ alignItems: 'center' }}>
-          <span><strong>{points.length}</strong> models</span>
+          <span><strong>{displayedPoints.length}</strong> {axis === 'stage2_loss' ? 'survival-loss runs' : 'models'}</span>
+          {regimeFilter !== 'all' && (
+            <span>Pipeline: <strong>{REGIME_LABELS[regimeFilter]}</strong></span>
+          )}
           <span>Volume: <strong>{volumeFilter === 'volume' ? 'With Volume' : volumeFilter === 'novolume' ? 'Without Volume' : 'Both'}</strong></span>
           <span>Backbone: <strong>{backboneName}</strong></span>
           {loadingBackbone && (
@@ -688,16 +814,40 @@ export function CompareView({
           )}
         </div>
 
-        <EChart
-          option={chartOption}
-          height={430}
-          dark={dark}
-          onPointClick={(par: unknown) => {
-            const p = (par as { data?: { point?: ModelPoint } })?.data?.point;
-            if (p) togglePin(p.id);
-          }}
-          exportName={`midl-compare-${axis}-${cohort}-${metric}`}
-        />
+        {stage2LossEmptyReason ? (
+          <div className="chart-notice" role="status">
+            <p className="chart-notice-text">{stage2LossEmptyReason}</p>
+            <button type="button" className="btn active" onClick={showAvailableStage2Losses}>
+              Show available 9-loss runs
+            </button>
+          </div>
+        ) : genericEmptyReason ? (
+          <div className="chart-notice" role="status">
+            <p className="chart-notice-text">{genericEmptyReason}</p>
+            <button
+              type="button"
+              className="btn active"
+              onClick={() => {
+                setRegimeFilter('all');
+                setVolumeFilter('volume');
+                if (metric === 'pcr_AUC') setMetric('Uno');
+              }}
+            >
+              Reset filters
+            </button>
+          </div>
+        ) : (
+          <EChart
+            option={chartOption}
+            height={430}
+            dark={dark}
+            onPointClick={(par: unknown) => {
+              const p = (par as { data?: { point?: ModelPoint } })?.data?.point;
+              if (p) togglePin(p.id);
+            }}
+            exportName={`midl-compare-${axis}-${cohort}-${metric}`}
+          />
+        )}
       </div>
 
       {pinnedPoints.length > 0 && (
@@ -798,7 +948,7 @@ export function CompareView({
               <span>{copied === 'summary' ? 'Copied' : 'Copy Markdown'}</span>
             </button>
             <button type="button" className={`btn ${showRunsTable ? 'active' : ''}`} onClick={() => setShowRunsTable(!showRunsTable)}>
-              {showRunsTable ? 'Hide Runs' : `Browse ${points.length} Runs`}
+              {showRunsTable ? 'Hide Runs' : `Browse ${displayedPoints.length} Runs`}
             </button>
           </div>
         </div>
@@ -807,8 +957,8 @@ export function CompareView({
           <table className="tbl">
             <thead>
               <tr>
-                <th>Group</th>
-                <th>{splitByVolume ? 'Volume' : 'Pipeline'}</th>
+                <th>{axis === 'stage2_loss' ? 'Survival Loss' : 'Group'}</th>
+                <th>{summarySubCol}</th>
                 <th>Runs</th>
                 <th>NACT {mInfo.short} Median [IQR]</th>
                 <th>NACT Best</th>

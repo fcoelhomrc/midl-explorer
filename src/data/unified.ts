@@ -16,6 +16,9 @@ export type MtlGroup = 'surv' | 'pcr_mtl';
 /** Pipeline training split. */
 export type Regime = 'two_stage_convex' | 'two_stage_mlp' | 'single_stage';
 
+/** Stage-1 branch family for Two-Stage Direct (#211) survival-loss probes. */
+export type ProbeFamily = 'contrastive' | 'gated' | 'sequence';
+
 export interface ModelPoint {
   id: string;
   rawId: string;
@@ -33,6 +36,7 @@ export interface ModelPoint {
   mtl: MtlGroup;
   headDetail: string;
   lossCode: string | null;
+  probeFamily: ProbeFamily | null;
   nParams: number | null;
   nact_Uno: number | null;
   nact_C: number | null;
@@ -71,7 +75,7 @@ export const INPUTS_SHORT: Record<InputsGroup, string> = {
 };
 
 export const FUSION_LABELS: Record<ClinicalFusionGroup, string> = {
-  convex: 'Direct Readout\nCox / MTLR / PMF',
+  convex: 'Direct Readout\nLinear (8) · Trees (1)',
   concat_mlp: 'Concatenation\nMLP',
   gated_mlp: 'Gated\nMLP',
   e2e_neural: 'Joint End-to-End\nSingle-stage',
@@ -228,6 +232,7 @@ export function buildUnifiedPoints(
       mtl,
       headDetail,
       lossCode: null,
+      probeFamily: null,
       nParams: c.n_params,
       nact_Uno: c.nact_Uno,
       nact_C: c.nact_C,
@@ -243,12 +248,13 @@ export function buildUnifiedPoints(
   }
 
   // 2. Study models (MedDINOv3 <= 10k pass: Single-Stage First+Last/Recurrent/Contrastive + Two-Stage Direct Readout)
-  if (includeStudy) {
+  if (includeStudy && encoder === 'meddinov3') {
     for (const m of studyModels) {
       if (m.cap !== '10k' || m.family === 'reference') continue;
       if (m.family === 'cf') continue;
 
       const isProbe = m.family === 'probe';
+      const isCf208 = m.family === 'cf208';
       const isCtrl = m.model.includes('CTRL');
 
       let longitudinal: LongitudinalGroup;
@@ -257,14 +263,27 @@ export function buildUnifiedPoints(
       else if (m.branch_family === 'Gated fusion') longitudinal = 'gated';
       else longitudinal = 'sequence';
 
-      const regime: Regime = isProbe ? 'two_stage_convex' : 'single_stage';
-      const clinicalFusion: ClinicalFusionGroup = isProbe ? 'convex' : 'e2e_neural';
+      const probeFamily: ProbeFamily | null = !isProbe
+        ? null
+        : m.branch_family === 'Contrastive'
+        ? 'contrastive'
+        : m.branch_family === 'Gated fusion'
+        ? 'gated'
+        : 'sequence';
+
+      // cf208 freezes the #200 contrastive Stage-1 branch (CFMTLNet) and trains only a Stage-2 gated MLP head.
+      const regime: Regime = isProbe ? 'two_stage_convex' : isCf208 ? 'two_stage_mlp' : 'single_stage';
+      const clinicalFusion: ClinicalFusionGroup = isProbe ? 'convex' : isCf208 ? 'gated_mlp' : 'e2e_neural';
       const mtl: MtlGroup = !isProbe && m.head !== 'SURV' ? 'pcr_mtl' : 'surv';
       const longitudinalDetail = formatStudyLongitudinal(m, longitudinal);
       const lossName = LOSS_NAMES[m.head] ?? m.head;
 
       const fusionDetail = isProbe
-        ? `Direct ${lossName}`
+        ? m.head === 'S-GBM'
+          ? `Direct ${lossName} (trees, no MLP)`
+          : `Direct ${lossName} (linear, no MLP)`
+        : isCf208
+        ? 'Gated MLP (frozen #200 S1)'
         : longitudinal === 'gated'
         ? 'Joint Gated'
         : longitudinal === 'sequence'
@@ -279,6 +298,8 @@ export function buildUnifiedPoints(
 
       const shortName = isProbe
         ? `${LONGITUDINAL_SHORT[longitudinal]} · Direct ${lossName}`
+        : isCf208
+        ? `${LONGITUDINAL_SHORT[longitudinal]} · Gated MLP (#208)`
         : `${LONGITUDINAL_SHORT[longitudinal]} · ${fusionDetail}`;
 
       out.push({
@@ -298,6 +319,7 @@ export function buildUnifiedPoints(
         mtl,
         headDetail,
         lossCode: isProbe ? m.head : null,
+        probeFamily,
         nParams: m.n_params,
         nact_Uno: m.nact_Uno,
         nact_C: m.nact_C,
